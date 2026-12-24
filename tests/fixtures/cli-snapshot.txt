@@ -132,9 +132,11 @@ Options:
       --preset <PRESET>        Machine preset from origami presets
       --json                   Emit structured JSON on stdout
       --product <ID>           SGI product instead of a preset, such as origin200; a wrong one lists them
-      --arrangement <ID>       How the product is put together, such as origin200-dual; omit for the usual one
   -m, --machine <DIR_OR_ID>    Target machine directory, running session ID, or unique basename
+      --nodes <N>              Node boards, each with the one number --processors gives or the usual one
       --processors <N,...>     Processors on each node board, such as 2,2
+      --module <AT=TYPE:CPUS>  A module the machine is made of, by its location, such as 001c04=c-brick:4; repeatable
+      --cable <PORT,PORT>      A cable, such as 001c04/link,001r19/2; repeatable, omit for the standard ones
       --engine <ENGINE>        Engine to create the machine for; omit for one that can build it [possible values: qemu, iris]
       --prom <FILE>            Local boot PROM instead of a download
       --io-prom <FILE>         Local IO PROM for presets with a BASEIO or GIGAchannel board
@@ -536,6 +538,7 @@ Usage: origami config [OPTIONS] <COMMAND>
 Commands:
   show      Show machine configuration
   set       Change a stopped machine's processor, memory, console, or settings
+  modules   List the modules a machine is made of and their cables, or change them while it is stopped
   nvram     List or change a stopped machine's PROM environment in its NVRAM
   validate  Check a machine configuration
   upgrade   Upgrade a stopped machine created by an earlier Origami
@@ -768,7 +771,7 @@ PRESET                       MACHINE               CPUS  GRAPHICS
 origin200-1                  Origin 200               1  none
 origin200-2                  Origin 200               2  none
 origin200-rad4               Origin 200               2  RAD4
-origin200-dual               Origin 200 dual          4  none
+origin200-dual               Origin 200               4  none
 origin200-impact             Origin 200               1  SI (GIGAchannel)
 origin2000-impact            Origin 2000 deskside     2  SI
 origin2000-8                 Origin 2000 rack         8  none
@@ -812,7 +815,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
-  r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
+  r12000-270mhz-4mb, r10000-180mhz-2mb
 
 origin200-2: Origin 200, 2 CPUs, 256 MiB per node, no graphics
 
@@ -832,7 +835,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
-  r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
+  r12000-270mhz-4mb, r10000-180mhz-2mb
 
 origin200-rad4: Origin 200, 2 CPUs, 256 MiB per node, RAD4 in pci-5
 
@@ -852,16 +855,16 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
-  r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
+  r12000-270mhz-4mb, r10000-180mhz-2mb
 
-origin200-dual: Origin 200 dual, 4 CPUs, 256 MiB per node, no graphics
+origin200-dual: Origin 200, 4 CPUs, 256 MiB per node, no graphics
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
   rad4     RAD4
   rad4-km  RAD4-KM
   none (default)
 
-Slots: m0-pci-5, m0-pci-6, m0-pci-7
+Slots: pci-5, pci-6, pci-7
 
 Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer), default 0x926 (inferred)
@@ -872,7 +875,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
-  r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
+  r12000-270mhz-4mb, r10000-180mhz-2mb
 
 origin200-impact: Origin 200, 1 CPU, 256 MiB per node, SI (GIGAchannel) in io6
 
@@ -904,7 +907,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
-  r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
+  r12000-270mhz-4mb, r10000-180mhz-2mb
 
 origin2000-impact: Origin 2000 deskside, 2 CPUs, 256 MiB per node, SI in io3
 
@@ -991,7 +994,8 @@ Not offered:
 Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer), default 0x926 (inferred)
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
-    local-pod no-mem-pod default-env bypass-io6 no-global-master skip-prom-diags
+    local-pod no-mem-pod default-env bypass-io6 no-global-master pod
+    skip-prom-diags
   pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 
@@ -1003,9 +1007,6 @@ Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
         settings: rm-count=1*|2|4, display=dg5-2*|dg5-8|dg5-2-gvo
   ir3   InfiniteReality3 (default)
         settings: rm-count=1*|2|4, display=dg5-2*|dg5-8|dg5-2-gvo
-
-Pipes: 1 to 2 (create --graphics-pipes N); a pipe on a node board the preset
-  lacks adds that node
 
 Slots: io3
 
@@ -1023,7 +1024,8 @@ Not offered:
 Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer), default 0x926 (inferred)
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
-    local-pod no-mem-pod default-env bypass-io6 no-global-master skip-prom-diags
+    local-pod no-mem-pod default-env bypass-io6 no-global-master pod
+    skip-prom-diags
   pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 
@@ -1075,7 +1077,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r12000-400mhz-8mb (default),
-  r14000-500mhz-8mb, r14000-600mhz-8mb, r16000-800mhz-8mb
+  r14000-600mhz-8mb
 
 origin3900: Origin 3900, 16 CPUs, 2048 MiB per node, no graphics
 
@@ -1087,6 +1089,9 @@ Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer)
   poll-sleep (boolean), default off (approximated)
   idle-detect (boolean), default off (approximated)
+
+Processor modules (create --processor ID): r16000-700mhz-8mb (default),
+  r16000-1000mhz-16mb
 
 onyx350: Onyx 350, 4 CPUs, 8192 MiB per node, VPro V12 in widget-12
 
@@ -1119,6 +1124,9 @@ Settings (create --set NAME[.SLOT]=VALUE):
   board-eeprom (file) slots 0
   pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
+
+Processor modules (create --processor ID): r16000-800mhz-8mb (default),
+  r16000-1000mhz-16mb
 
 onyx3000-vpro: Onyx 3000, 8 CPUs, 4096 MiB per node, VPro V12 in vbrick-v12
 
@@ -1300,9 +1308,6 @@ Settings (create --set NAME[.SLOT]=VALUE):
   timer-cpu-time (boolean), default off (approximated)
   idle-detect (boolean), default off (approximated)
 
-Processor modules (create --processor ID): r10000-195mhz-1mb (default),
-  r5000-200mhz-1mb, r12000-270mhz-1mb, r12000-300mhz-1mb, r12000-400mhz-2mb
-
 tezro: Tezro, 4 CPUs, 4096 MiB per node, VPro V12 in widget-12
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
@@ -1326,7 +1331,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r16000-700mhz-4mb (default),
-  r16000-800mhz-4mb-rev22, r16000-800mhz-8mb-rev22
+  r16000-800mhz-8mb-rev22, r16000-1000mhz-16mb
 --- stderr
 === origami presets origin200-1
 exit 0
@@ -1349,7 +1354,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
-  r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
+  r12000-270mhz-4mb, r10000-180mhz-2mb
 --- stderr
 === origami presets no-such-preset
 exit 1
@@ -1385,7 +1390,7 @@ valid: origin200-1 (1 CPU, r10000-180mhz-1mb)
 === origami info -m <ROOT>/origin2000_8
 exit 0
 --- stdout
-origin2000: 8 CPUs, 4 nodes, 256MiB per node
+origin2000-rack: 8 CPUs, 4 nodes, 256MiB per node
 graphics: none
 processor: 180 MHz R10000, 1 MB secondary cache (r10000-180mhz-1mb)
 shipped: as SGI sold it
@@ -1491,7 +1496,7 @@ valid: octane2-vpro (1 CPU, r12000-360mhz-2mb)
 === origami info -m <ROOT>/onyx2_infinite_reality
 exit 0
 --- stdout
-onyx2: 4 CPUs, 2 nodes, 256MiB per node
+onyx2-deskside: 4 CPUs, 2 nodes, 256MiB per node
 graphics: InfiniteReality2 (ir2) in io4, XIO slot 4, Crossbow widget 8: the deskside's InfiniteReality pipe
   geometry: ge14-4
   rm-type: rm7

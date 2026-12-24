@@ -973,14 +973,8 @@ mod tests {
     }
 
     /// `build` with the graphics board it comes with.
-    fn usual(
-        machines: &origami_machine::Description,
-        build: &origami_machine::Build,
-        memory: Option<u32>,
-    ) -> Machine {
-        let request = Default::default();
-        let pipes =
-            origami_machine::graphics::select(machines, &build.topology, build.nodes, &request);
+    fn usual(build: &origami_machine::Build, memory: Option<u32>) -> Machine {
+        let pipes = origami_machine::graphics::select(build, &Default::default());
         Machine::from_build(build, memory, None, pipes.unwrap(), Default::default())
     }
 
@@ -994,12 +988,8 @@ mod tests {
             third: 1003,
             monitor: 0,
         };
-        for build in machines.configurations() {
-            let slots = machines
-                .topology(&build.topology)
-                .unwrap()
-                .graphics
-                .as_ref();
+        for build in &machines.builds {
+            let slots = build.graphics.as_ref();
             let families = slots.into_iter().flat_map(|g| &g.slots[0].families);
             let boards: Vec<_> = families
                 .flat_map(|f| f.products.iter().map(|p| p.product.as_str()))
@@ -1011,14 +1001,9 @@ mod tests {
                     product,
                     ..Default::default()
                 };
-                let pipes = origami_machine::graphics::select(
-                    &machines,
-                    &build.topology,
-                    build.nodes,
-                    &request,
-                );
+                let pipes = origami_machine::graphics::select(build, &request);
                 let mut file =
-                    Machine::from_build(&build, memory, None, pipes.unwrap(), Default::default())
+                    Machine::from_build(build, memory, None, pipes.unwrap(), Default::default())
                         .to_file();
                 for (bus, scsi) in build.scsi_buses.iter().enumerate() {
                     let target = *scsi.targets.last().unwrap();
@@ -1036,7 +1021,7 @@ mod tests {
                         vendor_specific: None,
                     });
                 }
-                accepted(&config::iris_toml(&build, &file, &dir, ports, &[]).unwrap())
+                accepted(&config::iris_toml(build, &file, &dir, ports, &[]).unwrap())
             };
             for board in boards {
                 machine(board, None);
@@ -1128,8 +1113,8 @@ mod tests {
     fn a_runner_that_finds_a_cancel_gives_up_before_building_the_machine() {
         use origami_machine::dir::MachineDir;
         let machines = describe::description(Iris::Linked);
-        let build = &machines.configurations()[0];
-        let mut machine = usual(&machines, build, Some(256));
+        let build = &machines.builds[0];
+        let mut machine = usual(build, Some(256));
         machine.engine.id = ENGINE.into();
         let root = tempfile::tempdir().unwrap();
         let dir = MachineDir::new(root.path().join("indy"));
@@ -1170,8 +1155,8 @@ mod tests {
     #[test]
     fn the_generated_configuration_is_one_iris_accepts() {
         let machines = describe::description(Iris::Linked);
-        let build = &machines.configurations()[0];
-        let mut machine = usual(&machines, build, Some(256));
+        let build = &machines.builds[0];
+        let mut machine = usual(build, Some(256));
         machine.engine.id = ENGINE.into();
         let text = config::iris_toml(
             build,

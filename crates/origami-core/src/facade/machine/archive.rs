@@ -154,7 +154,13 @@ pub(in crate::facade) fn copy_machine_files(
 fn is_leftover(name: &str) -> bool {
     let copy = name.strip_prefix("machine.toml.format");
     copy.is_some_and(|rest| rest.ends_with(".new"))
-        || ["state.engine", "state.format3", "state.pipe-flash"].contains(&name)
+        || [
+            "state.engine",
+            "state.format3",
+            "state.modules",
+            "state.pipe-flash",
+        ]
+        .contains(&name)
 }
 
 fn export_destination(source: &Path, destination: &Path) -> CoreResult<PathBuf> {
@@ -858,7 +864,7 @@ mod tests {
     fn a_prom_the_machine_reads_at_each_start_goes_with_it() {
         let engine = || {
             FakeEngine::second("fake", |machines| {
-                let stores = &mut machines.topologies[0].stores;
+                let stores = &mut machines.builds[0].stores;
                 let mut prom = stores[0].clone();
                 prom.name = "boot-prom".into();
                 prom.read_only = true;
@@ -899,6 +905,7 @@ mod tests {
             fs::write(source.join(name), b"half").unwrap();
         }
         fs::create_dir(source.join("state.engine")).unwrap();
+        fs::create_dir(source.join("state.modules")).unwrap();
         let exported = root.path().join("staged/Indy");
         let export = machine.export_snapshot(&exported).unwrap();
         assert_eq!(export.wait(None), OperationState::Succeeded);

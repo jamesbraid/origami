@@ -589,17 +589,13 @@ mod tests {
         let machines =
             origami_machine::Description::read("qemu", serde_json::from_str(reply).unwrap())
                 .unwrap();
-        for o in &machines.configurations() {
-            let model = vocabulary::get().arrangement_label(&o.topology);
+        for o in &machines.builds {
+            let model = vocabulary::get().product_label(&o.product);
             let cards = summary_cards(model, o.nodes, 256, None);
-            for card in cards
-                .iter()
-                .map(|c| c.value.as_str())
-                .chain([vocabulary::get().product_label(&o.product, Some(&o.topology))])
-            {
+            for card in cards.iter().map(|c| c.value.as_str()) {
                 assert!(!looks_like_id(card), "{card}");
                 assert!(
-                    ![&o.id.to_string(), &o.product, &o.topology].contains(&&card.to_string()),
+                    ![&o.id.to_string(), &o.product].contains(&&card.to_string()),
                     "{card}"
                 );
             }

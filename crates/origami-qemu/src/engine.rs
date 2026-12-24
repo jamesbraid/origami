@@ -280,7 +280,7 @@ impl Engine for QemuEngine {
             display: matches!(display, Display::Shm { .. })
                 .then(|| runtime::display_socket(dir.path())),
             removable,
-            heads: runtime::head_devices(&machines, build, &file),
+            heads: runtime::head_devices(build, &file),
         };
         Ok(LaunchPlan::new(
             ENGINE,

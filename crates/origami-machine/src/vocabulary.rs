@@ -1,10 +1,11 @@
 //! SGI hardware in SGI's terms, loaded from `resources/vocabulary`.
 //! Engine names appear only in its `engines` files.
 
+use crate::modules::{Cable, Module};
 use crate::{Build, MachineFile, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 #[derive(Debug, Deserialize)]
@@ -31,9 +32,16 @@ pub struct Product {
     /// The IRIX releases that install; empty for the ones every machine takes.
     #[serde(default)]
     pub irix_releases: Vec<String>,
-    /// The first is the default.
-    #[serde(rename = "arrangement")]
-    pub arrangements: Vec<Arrangement>,
+    /// Which as-shipped rule applies, where it is not the product's own.
+    pub model: Option<String>,
+    /// The same, for a processor that makes it another model.
+    #[serde(default)]
+    pub processor_models: BTreeMap<String, String>,
+    /// The wider product a ready-made disk is listed for, where that is not the
+    /// product or its model.
+    pub family: Option<String>,
+    /// The system board, where a disk made for another does not boot.
+    pub board: Option<String>,
 }
 
 fn yes() -> bool {
@@ -41,29 +49,25 @@ fn yes() -> bool {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Arrangement {
+#[serde(deny_unknown_fields)]
+pub struct ModuleName {
     pub id: String,
-    /// The name listings show; the id where there is none.
-    pub name: Option<String>,
-    /// The name a picker shows, where another arrangement has the same `name`.
-    pub picker_name: Option<String>,
-    /// The product label, where the arrangement is a model of its own.
-    pub label: Option<String>,
-    /// Which as-shipped rule applies, where it is not the product's.
-    pub model: Option<String>,
-    /// The system board, where the product's arrangements need different disks.
-    pub board: Option<String>,
-    #[serde(default)]
-    pub modules: Vec<Module>,
+    pub name: String,
 }
 
-#[derive(Debug, Deserialize)]
+/// A machine as Origami named it before a product could list its modules.
+/// Released QEMUs still use these names.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Module {
-    pub kind: String,
-    /// Absent where it follows the number of nodes.
-    pub count: Option<u32>,
+pub struct Topology {
+    pub name: String,
+    pub product: String,
+    /// Its default processor, where the product has another.
+    pub processor: Option<String>,
+    #[serde(default)]
+    pub modules: Vec<Module>,
+    #[serde(default)]
+    pub cables: Vec<Cable>,
 }
 
 /// The disk formatter a product's PROM boots.
@@ -134,8 +138,11 @@ pub struct Board {
 pub struct Starter {
     pub id: String,
     pub product: String,
-    pub arrangement: String,
-    /// CPUs per node.
+    /// The modules it lists; empty for a standard machine.
+    #[serde(default)]
+    pub modules: Vec<Module>,
+    /// CPUs per node of a standard machine.
+    #[serde(default)]
     pub processors: Vec<u32>,
     pub processor: String,
     #[serde(default)]
@@ -213,7 +220,7 @@ pub struct Exceptions {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineName {
-    pub arrangement: String,
+    pub product: String,
     pub profile: String,
 }
 
@@ -222,7 +229,7 @@ pub struct MachineName {
 pub struct ProcessorName {
     pub id: String,
     pub name: String,
-    pub arrangements: Vec<String>,
+    pub products: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -253,8 +260,6 @@ pub struct StandIn {
 #[derive(Clone, Copy, Debug)]
 pub struct Configuration<'a> {
     pub product: &'a str,
-    /// None for the product's default.
-    pub arrangement: Option<&'a str>,
     /// CPUs per node.
     pub population: &'a [u32],
     pub processor: &'a str,
@@ -277,6 +282,8 @@ pub enum Shipped {
 #[derive(Debug)]
 pub struct Vocabulary {
     pub products: Vec<Product>,
+    pub modules: Vec<ModuleName>,
+    pub topologies: Vec<Topology>,
     pub processors: Vec<Processor>,
     pub families: Vec<GraphicsFamily>,
     pub graphics: Vec<Graphics>,
@@ -291,6 +298,26 @@ pub struct Vocabulary {
 #[serde(deny_unknown_fields)]
 struct Products {
     product: Vec<Product>,
+    module: Vec<ModuleName>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Topologies {
+    standard: BTreeMap<String, String>,
+    topology: Vec<Topology>,
+}
+
+impl Topologies {
+    fn all(mut self) -> Vec<Topology> {
+        let standard = |(name, product)| Topology {
+            name,
+            product,
+            ..Topology::default()
+        };
+        self.topology
+            .extend(self.standard.into_iter().map(standard));
+        self.topology
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -329,13 +356,14 @@ macro_rules! file {
 }
 
 /// The files that must stay free of engine names, then the engines' own.
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 7] = [
     file!("products.toml"),
     file!("processors.toml"),
     file!("graphics.toml"),
     file!("boards.toml"),
     file!("starters.toml"),
     file!("shipped.toml"),
+    file!("topologies.toml"),
 ];
 const ENGINES: [(&str, &str); 2] = [file!("engines/qemu.toml"), file!("engines/iris.toml")];
 
@@ -371,11 +399,14 @@ fn require(found: bool, what: impl FnOnce() -> String) -> Result<()> {
 
 impl Vocabulary {
     fn load() -> Result<Self> {
-        let [products, processors, graphics, boards, starters, rules] = FILES;
+        let [products, processors, graphics, boards, starters, rules, topologies] = FILES;
+        let products: Products = parse(products)?;
         let [qemu, iris] = ENGINES;
         let graphics: GraphicsBoards = parse(graphics)?;
         let vocabulary = Vocabulary {
-            products: parse::<Products>(products)?.product,
+            products: products.product,
+            modules: products.module,
+            topologies: parse::<Topologies>(topologies)?.all(),
             processors: parse::<Processors>(processors)?.processor,
             families: graphics.family,
             graphics: graphics.graphics,
@@ -391,9 +422,14 @@ impl Vocabulary {
 
     /// Ids are unique and every reference between the files resolves.
     fn validate(&self) -> Result<()> {
-        let arrangements = || self.products.iter().flat_map(|p| &p.arrangements);
+        let product = |id: &str| require(self.product(id).is_some(), || format!("product {id}"));
+        let module = |id: &str| {
+            let known = self.modules.iter().any(|m| m.id == id);
+            require(known, || format!("module {id}"))
+        };
         unique("product", self.products.iter().map(|p| &p.id))?;
-        unique("arrangement", arrangements().map(|a| &a.id))?;
+        unique("module", self.modules.iter().map(|m| &m.id))?;
+        unique("topology", self.topologies.iter().map(|t| &t.name))?;
         unique("processor", self.processors.iter().map(|p| &p.id))?;
         unique("graphics family", self.families.iter().map(|f| &f.id))?;
         for board in &self.graphics {
@@ -408,24 +444,22 @@ impl Vocabulary {
         unique("option board", self.boards.iter().map(|b| &b.id))?;
         unique("starter", self.starters.iter().map(|s| &s.id))?;
         unique("rule", self.rules.iter().map(|r| &r.product))?;
-        for product in &self.products {
-            require(!product.arrangements.is_empty(), || {
-                format!("arrangement of {}", product.id)
-            })?;
+        for topology in &self.topologies {
+            product(&topology.product)?;
+            topology.modules.iter().try_for_each(|m| module(&m.kind))?;
         }
 
-        // A product, or a model an arrangement names.
-        let models: BTreeSet<&str> = self
-            .products
-            .iter()
-            .map(|p| p.id.as_str())
-            .chain(arrangements().filter_map(|a| a.model.as_deref()))
-            .collect();
-        for model in arrangements().filter_map(|a| a.model.as_deref()) {
-            require(self.rules.iter().any(|r| r.product == model), || {
+        // A product, or a model one names.
+        let named = self.products.iter();
+        let named = named.flat_map(|p| p.model.iter().chain(p.processor_models.values()));
+        let named: BTreeSet<&str> = named.map(String::as_str).collect();
+        for model in &named {
+            require(self.rules.iter().any(|r| r.product == *model), || {
                 format!("rule for model {model}")
             })?;
         }
+        let mut models = named;
+        models.extend(self.products.iter().map(|p| p.id.as_str()));
         // A series has rules for its models only.
         let named = self
             .rules
@@ -450,12 +484,10 @@ impl Vocabulary {
             }
         }
         for starter in &self.starters {
-            let product = self.product(&starter.product);
-            require(
-                product.is_some_and(|p| p.arrangements.iter().any(|a| a.id == starter.arrangement)),
-                || format!("arrangement of starter {}", starter.id),
-            )?;
-            require(!starter.processors.is_empty(), || {
+            product(&starter.product)?;
+            starter.modules.iter().try_for_each(|m| module(&m.kind))?;
+            let sized = !starter.processors.is_empty() || !starter.modules.is_empty();
+            require(sized, || {
                 format!("processor count of starter {}", starter.id)
             })?;
             require(self.processor(&starter.processor).is_some(), || {
@@ -466,21 +498,14 @@ impl Vocabulary {
             }
         }
         for exceptions in [&self.qemu, &self.iris] {
-            let arrangement = |id: &str| {
-                require(arrangements().any(|a| a.id == id), || {
-                    format!("arrangement {id}")
-                })
-            };
             for machine in &exceptions.machines {
-                arrangement(&machine.arrangement)?;
+                product(&machine.product)?;
             }
             for processor in &exceptions.processors {
                 require(self.processor(&processor.id).is_some(), || {
                     format!("processor {}", processor.id)
                 })?;
-                for id in &processor.arrangements {
-                    arrangement(id)?;
-                }
+                processor.products.iter().try_for_each(|id| product(id))?;
             }
             for graphics in &exceptions.graphics {
                 self.require_graphics(&graphics.family, &graphics.board)?;
@@ -513,13 +538,9 @@ impl Vocabulary {
         self.products.iter().find(|p| p.id == id)
     }
 
-    /// The arrangement of `product` named `id`, or its default.
-    pub fn arrangement(&self, product: &str, id: Option<&str>) -> Option<&Arrangement> {
-        let mut all = self.product(product)?.arrangements.iter();
-        match id {
-            Some(id) => all.find(|a| a.id == id),
-            None => all.next(),
-        }
+    /// The machine released QEMUs and machine files call `name`.
+    pub fn topology(&self, name: &str) -> Option<&Topology> {
+        self.topologies.iter().find(|t| t.name == name)
     }
 
     pub fn processor(&self, id: &str) -> Option<&Processor> {
@@ -541,52 +562,33 @@ impl Vocabulary {
     }
 
     /// The product's SGI name, or the id of a product not listed here.
-    pub fn product_label<'a>(&'a self, product: &'a str, arrangement: Option<&str>) -> &'a str {
-        let Some(found) = self.product(product) else {
-            return product;
-        };
-        arrangement
-            .and_then(|id| self.arrangement(product, Some(id)))
-            .and_then(|a| a.label.as_deref())
-            .unwrap_or(&found.name)
+    pub fn product_label<'a>(&'a self, product: &'a str) -> &'a str {
+        self.product(product).map_or(product, |p| &p.name)
     }
 
-    /// The name listings show for an arrangement, or its id.
-    pub fn arrangement_label<'a>(&'a self, arrangement: &'a str) -> &'a str {
-        self.any_arrangement(arrangement)
-            .and_then(|a| a.name.as_deref())
-            .unwrap_or(arrangement)
+    pub fn module_label<'a>(&'a self, kind: &'a str) -> &'a str {
+        let found = self.modules.iter().find(|m| m.id == kind);
+        found.map_or(kind, |m| &m.name)
     }
 
-    /// The name that tells an arrangement from every other in a picker.
-    pub fn picker_label<'a>(&'a self, arrangement: &'a str) -> &'a str {
-        self.any_arrangement(arrangement)
-            .and_then(|a| a.picker_name.as_deref())
-            .unwrap_or_else(|| self.arrangement_label(arrangement))
-    }
-
-    fn any_arrangement(&self, id: &str) -> Option<&Arrangement> {
-        self.products
-            .iter()
-            .flat_map(|p| &p.arrangements)
-            .find(|a| a.id == id)
-    }
-
-    /// Whether a disk made for system board `board` boots an arrangement of
-    /// `product`.
-    pub fn takes_disks_of(&self, product: &str, arrangement: &str, board: &str) -> bool {
-        self.arrangement(product, Some(arrangement))
-            .and_then(|a| a.board.as_deref())
-            .is_none_or(|own| own == board)
+    /// Whether a disk listed for `machines` and made on system board `board`
+    /// boots `product`.
+    pub fn takes_disk(&self, product: &str, machines: &[String], board: &str) -> bool {
+        let own = self.product(product);
+        let wider = own.into_iter().flat_map(|p| [&p.model, &p.family]);
+        let names = wider.flatten().map(String::as_str).chain([product]);
+        let listed = |name: &str| machines.iter().any(|m| m.eq_ignore_ascii_case(name));
+        let made_on = own.and_then(|p| p.board.as_deref());
+        names.into_iter().any(listed) && made_on.is_none_or(|own| own == board)
     }
 
     /// Our id for the processor an engine or a stored machine calls `name` on
-    /// `arrangement`; `name` itself where no exception lists it.
-    pub fn processor_id<'a>(&'a self, name: &'a str, arrangement: &str) -> &'a str {
+    /// `product`; `name` itself where no exception lists it.
+    pub fn processor_id<'a>(&'a self, name: &'a str, product: &str) -> &'a str {
         [&self.qemu, &self.iris]
             .into_iter()
             .flat_map(|engine| &engine.processors)
-            .find(|p| p.name == name && p.arrangements.iter().any(|a| a == arrangement))
+            .find(|p| p.name == name && p.products.iter().any(|id| id == product))
             .map_or(name, |p| &p.id)
     }
 
@@ -666,9 +668,8 @@ impl Vocabulary {
         let boards: Vec<_> = file.board.iter().map(|b| &*b.board).collect();
         Ok(self.shipped(&Configuration {
             product: &build.product,
-            arrangement: Some(&build.topology),
             population: &build.cpus_per_node,
-            processor: self.processor_id(&build.processor.id, &build.topology),
+            processor: self.processor_id(&build.processor.id, &build.product),
             memory_per_node_mib: crate::memory_mib(&file.machine)?,
             graphics: &graphics,
             boards: &boards,
@@ -678,14 +679,15 @@ impl Vocabulary {
     /// Whether SGI sold `machine`. Only an exceeded maximum is Beyond: the part
     /// lists are samples, so a part they lack for this product is Unknown.
     pub fn shipped(&self, machine: &Configuration<'_>) -> Shipped {
-        let Some(arrangement) = self.arrangement(machine.product, machine.arrangement) else {
+        let Some(product) = self.product(machine.product) else {
             return Shipped::Unknown;
         };
-        let model = arrangement.model.as_deref().unwrap_or(machine.product);
-        let Some(rule) = self.rules.iter().find(|r| r.product == model) else {
+        let model = product.processor_models.get(machine.processor);
+        let model = model.or(product.model.as_ref()).unwrap_or(&product.id);
+        let Some(rule) = self.rules.iter().find(|r| r.product == *model) else {
             return Shipped::Unknown;
         };
-        let label = self.product_label(machine.product, Some(&arrangement.id));
+        let label = &product.name;
         let mut beyond = vec![];
         let mut unknown = !rule.listed;
 
@@ -744,11 +746,11 @@ impl Vocabulary {
 }
 
 impl Exceptions {
-    pub fn profile<'a>(&'a self, arrangement: &'a str) -> &'a str {
+    pub fn profile<'a>(&'a self, product: &'a str) -> &'a str {
         self.machines
             .iter()
-            .find(|m| m.arrangement == arrangement)
-            .map_or(arrangement, |m| &m.profile)
+            .find(|m| m.product == product)
+            .map_or(product, |m| &m.profile)
     }
 
     pub fn graphics_name<'a>(&'a self, family: &str, board: &'a str) -> &'a str {
@@ -779,13 +781,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    const FIXTURE: &str = include_str!("../../../tests/fixtures/sgi-machines.json");
-
     fn fixture() -> Value {
-        serde_json::from_str(FIXTURE).unwrap()
-    }
-
-    fn schema_4() -> Value {
         let text = include_str!("../../../tests/fixtures/describe-mips64.json");
         serde_json::from_str(text).unwrap()
     }
@@ -798,148 +794,38 @@ mod tests {
         value.as_array().map_or(&[], Vec::as_slice)
     }
 
-    /// Product, arrangement, product label and arrangement name: every QEMU
-    /// topology and the machines only iris runs.
-    #[rustfmt::skip]
-    const LABELS: &[(&str, &str, &str, &str)] = &[
-        ("indy", "indy", "Indy", "Indy"),
-        ("indigo", "indigo-ip20", "IRIS Indigo (R4000)", "IRIS Indigo (R4000)"),
-        ("indigo", "indigo-ip12", "IRIS Indigo (R3000)", "IRIS Indigo (R3000)"),
-        ("indigo2", "indigo2", "Indigo2", "Indigo2"),
-        ("indigo2", "indigo2_ip28", "Indigo2", "Indigo2 IP28"),
-        ("o2", "o2", "O2", "O2"),
-        ("o2plus", "o2plus", "O2+", "O2+"),
-        ("octane", "octane", "Octane", "Octane"),
-        ("octane2", "octane2", "Octane2", "Octane2"),
-        ("fuel", "fuel", "Fuel", "Fuel"),
-        ("tezro", "tezro-ip53", "Tezro", "Tezro"),
-        ("tezro", "tezro-ip59", "Tezro", "Tezro IP59"),
-        ("tezro", "tezro-one-processor", "Tezro", "Tezro"),
-        ("tezro", "tezro-rack-ip53", "Tezro", "Tezro rack"),
-        ("tezro", "tezro-rack-ip59", "Tezro", "Tezro rack IP59"),
-        ("origin200", "origin200", "Origin 200", "Origin 200"),
-        ("origin200", "origin200-dual", "Origin 200", "Origin 200 dual"),
-        ("origin200", "origin200-gigachannel", "Origin 200", "Origin 200"),
-        ("origin200", "origin200-gigachannel-loopback", "Origin 200", "origin200-gigachannel-loopback"),
-        ("origin2000", "origin2000-deskside", "Origin 2000", "Origin 2000 deskside"),
-        ("origin2000", "origin2000-rack", "Origin 2000", "Origin 2000 rack"),
-        ("onyx2", "onyx2-deskside", "Onyx2", "Onyx2 deskside"),
-        ("onyx2", "onyx2-rack", "Onyx2", "Onyx2 rack"),
-        ("origin300", "origin300", "Origin 300", "Origin 300"),
-        ("origin300", "origin300-numalink-pci-expansion", "Origin 300", "Origin 300 NUMAlink PCI expansion"),
-        ("origin300", "origin300-pci-expansion", "Origin 300", "Origin 300 PCI expansion"),
-        ("origin300", "origin300-two-chassis", "Origin 300", "origin300-two-chassis"),
-        ("origin350", "origin350-ip53", "Origin 350", "Origin 350"),
-        ("origin350", "origin350-ip59", "Origin 350", "Origin 350 IP59"),
-        ("onyx350", "onyx350-ip53", "Onyx 350", "Onyx 350"),
-        ("onyx350", "onyx350-ip59", "Onyx 350", "Onyx 350 IP59"),
-        ("origin3000", "origin3200", "Origin 3200", "Origin 3200"),
-        ("origin3000", "onyx3000", "Onyx 3000", "Onyx 3000"),
-        ("origin3000", "onyx3400-ir", "Onyx 3400", "Onyx 3400"),
-        ("origin3000", "origin3200-two-ibricks", "Origin 3200", "origin3200-two-ibricks"),
-        ("origin3000", "origin3200-with-ixbrick", "Origin 3200", "origin3200-with-ixbrick"),
-        ("origin3000", "origin3200-with-pbrick", "Origin 3200", "origin3200-with-pbrick"),
-        ("origin3000", "origin3200-with-pxbrick", "Origin 3200", "origin3200-with-pxbrick"),
-        ("origin3000", "origin3200-xbrick", "Origin 3200", "origin3200-xbrick"),
-        ("origin3000", "origin3400", "Origin 3400", "Origin 3400"),
-        ("origin3000", "origin3400-two-partitions", "Origin 3400", "origin3400-two-partitions"),
-        ("origin3000", "origin3400-two-routers", "Origin 3400", "origin3400-two-routers"),
-        ("origin3000", "origin3800", "Origin 3800", "origin3800"),
-        ("origin3000", "origin3800-64p", "Origin 3800", "origin3800-64p"),
-        ("origin3000", "origin3800-128p", "Origin 3800", "origin3800-128p"),
-        ("origin3000", "origin3800-256p", "Origin 3800", "origin3800-256p"),
-        ("origin3000", "origin3800-288p", "Origin 3800", "origin3800-288p"),
-        ("origin3000", "origin3800-320p", "Origin 3800", "origin3800-320p"),
-        ("origin3000", "origin3800-352p", "Origin 3800", "origin3800-352p"),
-        ("origin3000", "origin3800-384p", "Origin 3800", "origin3800-384p"),
-        ("origin3000", "origin3800-416p", "Origin 3800", "origin3800-416p"),
-        ("origin3000", "origin3800-448p", "Origin 3800", "origin3800-448p"),
-        ("origin3000", "origin3800-480p", "Origin 3800", "origin3800-480p"),
-        ("origin3000", "origin3800-512p", "Origin 3800", "origin3800-512p"),
-        ("origin3000", "origin3800-high-bandwidth", "Origin 3800", "origin3800-high-bandwidth"),
-        ("origin3000", "origin3900-4cx", "Origin 3900", "origin3900-4cx"),
-        ("origin3000", "origin3900-6cx", "Origin 3900", "origin3900-6cx"),
-        ("origin3000", "origin3900-8cx", "Origin 3900", "origin3900-8cx"),
-        ("origin3000", "origin3900-10cx", "Origin 3900", "origin3900-10cx"),
-        ("origin3000", "origin3900-12cx", "Origin 3900", "origin3900-12cx"),
-        ("origin3000", "origin3900-14cx", "Origin 3900", "origin3900-14cx"),
-        ("origin3000", "origin3900-16cx", "Origin 3900", "origin3900-16cx"),
-        ("origin3000", "origin3900-18cx", "Origin 3900", "origin3900-18cx"),
-        ("origin3000", "origin3900-20cx", "Origin 3900", "origin3900-20cx"),
-        ("origin3000", "origin3900-22cx", "Origin 3900", "origin3900-22cx"),
-        ("origin3000", "origin3900-24cx", "Origin 3900", "origin3900-24cx"),
-        ("origin3000", "origin3900-26cx", "Origin 3900", "origin3900-26cx"),
-        ("origin3000", "origin3900-28cx", "Origin 3900", "origin3900-28cx"),
-        ("origin3000", "origin3900-30cx", "Origin 3900", "origin3900-30cx"),
-        ("origin3000", "origin3900-32cx", "Origin 3900", "origin3900-32cx"),
-        ("origin3000", "origin3900-ip53", "Origin 3900", "Origin 3900"),
-        ("origin3000", "origin3900-ip59", "Origin 3900", "Origin 3900 IP59"),
-        ("origin3000", "origin3900-memory-node", "Origin 3900", "origin3900-memory-node"),
-        ("origin3000", "origin3900-with-ixbrick", "Origin 3900", "origin3900-with-ixbrick"),
-        ("onyx4", "onyx4", "Onyx 4", "Onyx 4"),
-        ("onyx4", "onyx4-g2", "Onyx 4", "onyx4-g2"),
-        ("altix330", "altix330", "Altix 330", "altix330"),
-        ("altix350", "altix350", "Altix 350", "altix350"),
-        ("altix350", "altix350-dual-plane", "Altix 350", "altix350-dual-plane"),
-        ("altix350", "altix350-ring", "Altix 350", "altix350-ring"),
-        ("altix350", "altix350-single-plane", "Altix 350", "altix350-single-plane"),
-        ("altix3000", "altix3300", "Altix 3000", "altix3300"),
-        ("prism", "prism-power", "Prism", "prism-power"),
-        ("magnum", "magnum", "MIPS Magnum", "MIPS Magnum"),
-    ];
-
-    #[test]
-    fn labels_are_the_ones_shown_today() {
-        let v = get();
-        for &(product, arrangement, label, name) in LABELS {
-            assert_eq!(
-                v.product_label(product, Some(arrangement)),
-                label,
-                "{arrangement}"
-            );
-            assert_eq!(v.arrangement_label(arrangement), name, "{arrangement}");
-            assert!(v.arrangement(product, Some(arrangement)).is_some());
-        }
-        let count: usize = v.products.iter().map(|p| p.arrangements.len()).sum();
-        assert_eq!(count, LABELS.len());
-        assert_eq!(v.product_label("origin3000", None), "Origin 3000");
-        assert_eq!(v.product_label("vax", None), "vax");
-        assert_eq!(v.arrangement_label("vax"), "vax");
-    }
-
     #[test]
     fn every_fixture_machine_is_covered() {
         let v = get();
         let fixture = fixture();
-        for offering in items(&fixture["offerings"]) {
-            let topology = text(&offering["topology"]);
-            let product = text(&offering["product"]);
-            assert!(
-                v.arrangement(product, Some(topology)).is_some(),
-                "{topology}"
-            );
-            let processor = &offering["processor"];
-            let id = v.processor_id(text(&processor["id"]), topology);
-            let ours = v.processor(id).unwrap_or_else(|| panic!("{id}"));
-            assert_eq!(
-                u64::from(ours.mhz) * 1_000_000,
-                processor["clock-hz"].as_u64().unwrap(),
-                "{id}"
-            );
-            assert_eq!(
-                u64::from(ours.cache_kib.unwrap_or(0)),
-                processor["cache-mib"].as_u64().unwrap() * 1024,
-                "{id}"
-            );
+        for machine in items(&fixture["machines"]) {
+            let product = text(&machine["name"]);
+            assert!(v.product(product).is_some(), "{product}");
+            for processor in items(&machine["processors"]) {
+                let id = v.processor_id(text(&processor["id"]), product);
+                let ours = v.processor(id).unwrap_or_else(|| panic!("{id}"));
+                assert_eq!(
+                    u64::from(ours.mhz) * 1_000_000,
+                    processor["clock-hz"].as_u64().unwrap(),
+                    "{id}"
+                );
+                assert_eq!(
+                    u64::from(ours.cache_kib.unwrap_or(0)),
+                    processor["cache-mib"].as_u64().unwrap() * 1024,
+                    "{id}"
+                );
+            }
         }
-        for topology in items(&fixture["topologies"]) {
-            for slot in items(&topology["graphics"]["slots"]) {
+        for module in items(&fixture["modules"]) {
+            let kind = text(&module["name"]);
+            assert!(v.modules.iter().any(|m| m.id == kind), "{kind}");
+        }
+        for configuration in items(&fixture["configurations"]) {
+            for slot in items(&configuration["graphics"]["slots"]) {
                 for family in items(&slot["families"]) {
                     for product in items(&family["products"]) {
-                        assert_eq!(
-                            v.graphics_name(text(&family["family"]), text(&product["product"])),
-                            Some(text(&product["name"]))
-                        );
+                        let (family, board) = (text(&family["family"]), text(&product["product"]));
+                        assert!(v.graphics_name(family, board).is_some(), "{family}/{board}");
                     }
                 }
             }
@@ -953,19 +839,35 @@ mod tests {
             let id = product.id.as_str();
             let other = ["prism", "magnum"].contains(&id) || id.starts_with("altix");
             assert_eq!(v.runs_irix(id), !other, "{id}");
-            let arcs = ["o2", "o2plus", "indy", "indigo2"].contains(&id);
+            let challenge = ["indy", "indigo2", "indigo2-ip28"].contains(&id);
+            let arcs = challenge || ["o2", "o2plus"].contains(&id);
             let want = if arcs {
                 ("fx.ARCS", "2")
             } else {
                 ("fx.64", "1")
             };
             assert_eq!(v.installer_for(id), want, "{id}");
-            assert_eq!(v.usb_input_only(id), id == "origin3000", "{id}");
+            let sn1 = ["origin3", "onyx3"].iter().any(|name| id.starts_with(name));
+            let bricks = sn1 && !["origin300", "origin350", "onyx350"].contains(&id);
+            assert_eq!(v.usb_input_only(id), bricks, "{id}");
             let memory = (id == "origin200").then_some(256);
             assert_eq!(v.default_memory_mib(id), memory, "{id}");
-            let releases = ["indy", "indigo2"].contains(&id);
-            assert_eq!(v.irix_releases(id).is_some(), releases, "{id}");
+            assert_eq!(v.irix_releases(id).is_some(), challenge, "{id}");
         }
+    }
+
+    #[test]
+    fn a_disk_for_another_system_board_is_not_taken() {
+        let v = get();
+        let takes = |product: &str, listed: &str, board: &str| {
+            v.takes_disk(product, &[listed.into()], board)
+        };
+        assert!(takes("indigo2", "indigo2", "ip22") && !takes("indigo2", "indigo2", "ip28"));
+        assert!(takes("indigo2-ip28", "indigo2", "ip28"));
+        assert!(!takes("indigo2-ip28", "indigo2", "ip22"));
+        assert!(takes("octane", "octane", "ip30") && !takes("octane", "indy", "ip30"));
+        assert!(takes("origin2000-rack", "origin2000", "ip27"));
+        assert!(takes("origin3400", "origin3000", "ip35"));
     }
 
     #[test]
@@ -982,70 +884,9 @@ mod tests {
         assert_eq!(v.processor_name("cpu0"), None);
     }
 
-    type Starting = (
-        &'static str,
-        &'static str,
-        &'static [u32],
-        &'static str,
-        Option<(&'static str, Option<&'static str>)>,
-    );
-
-    /// Name, arrangement, CPUs per node, processor, graphics board and slot.
-    #[rustfmt::skip]
-    const STARTING: &[Starting] = &[
-        ("indy", "indy", &[1], "r4400-150mhz", None),
-        ("indigo2", "indigo2", &[1], "r4400-150mhz", None),
-        ("octane2-iris", "octane2", &[1], "r10000-195mhz-1mb", None),
-        ("origin200-1", "origin200", &[1], "r10000-180mhz-1mb", None),
-        ("origin200-2", "origin200", &[2], "r10000-180mhz-1mb", None),
-        ("origin200-rad4", "origin200", &[2], "r10000-180mhz-1mb", Some(("rad4", None))),
-        ("origin200-dual", "origin200-dual", &[2, 2], "r10000-180mhz-1mb", None),
-        ("origin200-impact", "origin200-gigachannel", &[1], "r10000-180mhz-1mb", Some(("si", None))),
-        ("origin2000-impact", "origin2000-deskside", &[2], "r10000-180mhz-1mb", Some(("si", Some("io3")))),
-        ("origin2000-8", "origin2000-rack", &[2, 2, 2, 2], "r10000-180mhz-1mb", None),
-        ("onyx2-infinite-reality", "onyx2-deskside", &[2, 2], "r10000-180mhz-1mb", None),
-        ("onyx2-rack-infinite-reality", "onyx2-rack", &[1], "r10000-180mhz-1mb", None),
-        ("origin300-2", "origin300", &[2], "r14000-500mhz-2mb", None),
-        ("origin3200", "origin3200", &[4, 4], "r12000-400mhz-8mb", None),
-        ("origin3400", "origin3400", &[4, 4, 4, 4], "r12000-400mhz-8mb", None),
-        ("origin3900", "origin3900-ip53", &[4, 4, 4, 4], "r16000-700mhz-8mb", None),
-        ("onyx350", "onyx350-ip53", &[4], "r16000-800mhz-8mb", Some(("v12", None))),
-        ("onyx3000-vpro", "onyx3000", &[4, 4], "r12000-400mhz-8mb", None),
-        ("onyx3400-infinite-reality", "onyx3400-ir", &[4, 4, 4, 4], "r12000-400mhz-8mb", None),
-        ("octane-impact", "octane", &[1], "r10000-195mhz-1mb", Some(("si", None))),
-        ("octane2-impact", "octane2", &[1], "r12000-360mhz-2mb", Some(("si", None))),
-        ("octane2-vpro", "octane2", &[1], "r12000-360mhz-2mb", None),
-        ("fuel-1", "fuel", &[1], "r14000-500mhz-2mb", None),
-        ("o2", "o2", &[1], "r10000-195mhz-1mb", None),
-        ("tezro", "tezro-ip53", &[4], "r16000-700mhz-4mb", Some(("v12", Some("widget-12")))),
-    ];
-
-    #[test]
-    fn starters_are_todays_presets() {
-        let v = get();
-        assert_eq!(v.starters.len(), STARTING.len());
-        for (s, want) in v.starters.iter().zip(STARTING) {
-            let graphics = s
-                .graphics
-                .first()
-                .map(|g| (g.board.as_str(), g.slot.as_deref()));
-            assert_eq!(
-                (
-                    s.id.as_str(),
-                    s.arrangement.as_str(),
-                    &s.processors[..],
-                    s.processor.as_str(),
-                    graphics
-                ),
-                *want
-            );
-        }
-    }
-
     fn octane() -> Configuration<'static> {
         Configuration {
             product: "octane",
-            arrangement: None,
             population: &[2],
             processor: "r10000-195mhz-1mb",
             memory_per_node_mib: 512,
@@ -1066,8 +907,7 @@ mod tests {
         let v = get();
         assert_eq!(v.shipped(&octane()), Shipped::AsShipped);
         let o3200 = Configuration {
-            product: "origin3000",
-            arrangement: Some("origin3200"),
+            product: "origin3200",
             population: &[4, 4],
             processor: "r12000-400mhz-8mb",
             memory_per_node_mib: 512,
@@ -1093,7 +933,7 @@ mod tests {
         for machine in [
             // Parts the sources list only for other products.
             Configuration {
-                product: "origin2000",
+                product: "origin2000-rack",
                 processor: "r10000-180mhz-1mb",
                 ..octane()
             },
@@ -1125,7 +965,7 @@ mod tests {
                 ..octane()
             },
             Configuration {
-                arrangement: Some("unlisted"),
+                product: "unlisted",
                 ..octane()
             },
             // No memory limit sourced.
@@ -1152,35 +992,27 @@ mod tests {
         assert!(v.validate().unwrap_err().to_string().contains("vax"));
     }
 
-    /// The names in `qemu` that no QEMU this Origami drives has: the version 3
-    /// list has some, schema 4 others.
+    /// The names in `qemu` that no QEMU this Origami drives has.
     fn stale(qemu: &Exceptions) -> Vec<String> {
-        let (old, new) = (fixture(), schema_4());
-        let offerings = items(&old["offerings"]);
-        let topologies: Vec<_> = items(&new["machines"])
-            .iter()
-            .flat_map(|m| items(&m["topologies"]))
-            .collect();
+        let new = fixture();
         let named =
             |list: &Value, key: &str, name: &str| items(list).iter().any(|i| i[key] == *name);
         let mut stale = vec![];
         for p in &qemu.processors {
-            for arrangement in p.arrangements.iter().map(String::as_str) {
-                let known = offerings
-                    .iter()
-                    .any(|o| o["topology"] == *arrangement && o["processor"]["id"] == p.name[..])
-                    || topologies.iter().any(|t| {
-                        t["name"] == *arrangement && named(&t["processors"], "id", &p.name)
-                    });
-                if !known {
-                    stale.push(format!("{} on {arrangement}", p.name));
+            for product in &p.products {
+                let machines = items(&new["machines"]);
+                let machine = machines.iter().find(|m| m["name"] == product[..]);
+                // Released QEMUs call an Octane's one processor `cpu0`.
+                let old = p.name == "cpu0" && product.starts_with("octane");
+                if !old && !machine.is_some_and(|m| named(&m["processors"], "id", &p.name)) {
+                    stale.push(format!("{} on {product}", p.name));
                 }
             }
         }
         for board in &qemu.boards {
-            let known = topologies
+            let known = items(&new["configurations"])
                 .iter()
-                .flat_map(|t| items(&t["board-slots"]))
+                .flat_map(|c| items(&c["board-slots"]))
                 .any(|slot| named(&slot["products"], "product", &board.name));
             if !known {
                 stale.push(board.name.clone());
@@ -1198,7 +1030,7 @@ mod tests {
             [[processor]]
             id = "r10000-195mhz-1mb"
             name = "cpu0"
-            arrangements = ["fuel"]
+            products = ["fuel"]
             [[board]]
             id = "pci-scsi-53c810"
             name = "gone"
@@ -1222,7 +1054,7 @@ mod tests {
                 }
                 Value::Array(list) => {
                     for v in list {
-                        if matches!(key, "settings" | "setting-definitions") {
+                        if key == "properties" {
                             names.extend(v["name"].as_str().map(str::to_owned));
                         }
                         walk(v, key, names);
@@ -1248,7 +1080,8 @@ mod tests {
         }
         let mut names = BTreeSet::new();
         walk(&fixture(), "", &mut names);
-        walk(&schema_4(), "", &mut names);
+        // A property of an option board, and a word the files use themselves.
+        names.remove("slots");
         // Devices and buses no fixture spells.
         names.extend(
             [

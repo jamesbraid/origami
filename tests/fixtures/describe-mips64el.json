@@ -1,10 +1,11 @@
 {
- "schema": {"minor": 0, "major": 4},
+ "schema": {"minor": 0, "major": 5},
  "target": "mips64el",
  "machines": [
-{"name": "magnum", "default-topology": "magnum", "topologies": [
- {"clock": {"default-rtc": "host", "icount-off": true, "icount-shifts": [], "rtc": ["host", "vm"], "vm-needs-icount": false}, "description": "MIPS Magnum R4000 (Jazz)", "dimms-per-node": 1, "firmware": [{"kind": "arc-prom", "name": "boot-prom", "required": true, "size": 262144}], "hostid-source": "none", "name": "magnum", "networks": [{"default": true, "index": 0, "kind": "dp83932-ethernet", "mac": {"derived": true, "emu-id-prefix": "52:54:00"}, "nic-mac-option": "macaddr", "nic-model": "dp83932", "required": false}], "populations": [[1]], "processors": [{"cache-mib": 0, "clock-hz": 100000000, "cpu-type": "R4000", "default": true, "id": "r4000-100mhz", "memory": {"accepted-mib": [64, 128, 192], "default-mib": 128}}], "properties": [], "property-groups": [], "scsi-buses": [{"boot-target": 0, "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6], "type": "scsi"}], "serial-lines": [{"chardev": "jazz_a", "kind": "console", "name": "jazz-a", "node": 0, "serial": 0}, {"chardev": "jazz_b", "kind": "second-port", "name": "jazz-b", "node": 0, "serial": 1}], "stores": [{"bind": {"device": "ds1225y", "form": "plain", "kind": "global", "property": "filename"}, "initial": "zero", "name": "nvram0", "read-only": false, "size": 8192}], "usb-input": false}
-]}
+ {"clock": {"default-rtc": "host", "icount-off": true, "icount-shifts": [], "rtc": ["host", "vm"], "vm-needs-icount": false}, "description": "MIPS Magnum R4000 (Jazz)", "hostid-source": "none", "name": "magnum", "processors": [{"cache-mib": 0, "clock-hz": 100000000, "cpu-type": "R4000", "cpus-per-node": [1], "default": true, "id": "r4000-100mhz", "memory": {"accepted-mib": [64, 128, 192], "default-mib": 128}}], "sizes": [{"nodes": 1, "smp": 1}], "usb-input": false}
+ ],
+ "modules": [
+
  ],
  "properties": [
  {"allow-empty": false, "description": "A captured chassis record for one board's one-wire part.", "identity": true, "kind": "file", "name": "chassis-eeprom", "role": "part-record", "target": {"form": "list", "kind": "machine", "property": "chassis-eeprom"}},
@@ -42,5 +43,8 @@
  {"allow-empty": false, "description": "A debug input: fit the Hub's junk-bus UART, a bring-up serial port no shipped machine is known to have.", "identity": false, "kind": "boolean", "name": "junk-uart", "target": {"form": "plain", "kind": "machine", "property": "junk-uart"}},
  {"allow-empty": false, "description": "The raster managers of the default graphics pipe; a pipe given with -device takes rm-count= itself.", "identity": false, "kind": "enum", "name": "rm-count", "target": {"form": "plain", "kind": "machine", "property": "rm-count"}, "values": ["1", "2", "4"]},
  {"allow-empty": false, "description": "The pixel depth of every InfiniteReality pipe the launch fits: the power-up depth when unset. A depth the pipe's pixel memory cannot hold is refused.", "identity": false, "kind": "enum", "name": "pixel-depth", "target": {"device": "sgi-kona", "form": "plain", "kind": "global", "property": "pixel-depth"}, "values": ["small", "medium"]}
+ ],
+ "configurations": [
+ {"firmware": [{"kind": "arc-prom", "name": "boot-prom", "required": true, "size": 262144}], "machine": "magnum", "memory-per-node-mib": 128, "networks": [{"default": true, "index": 0, "kind": "dp83932-ethernet", "mac": {"derived": true, "emu-id-prefix": "52:54:00"}, "nic-mac-option": "macaddr", "nic-model": "dp83932", "required": false}], "population": [1], "processor": "r4000-100mhz", "properties": [], "property-groups": [], "scsi-buses": [{"boot-target": 0, "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6], "type": "scsi"}], "serial-lines": [{"chardev": "jazz_a", "kind": "console", "name": "jazz-a", "node": 0, "serial": 0}, {"chardev": "jazz_b", "kind": "second-port", "name": "jazz-b", "node": 0, "serial": 1}], "stores": [{"bind": {"device": "ds1225y", "form": "plain", "kind": "global", "property": "filename"}, "initial": "zero", "name": "nvram0", "read-only": false, "size": 8192}]}
  ]
 }

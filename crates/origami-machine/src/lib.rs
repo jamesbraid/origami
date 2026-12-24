@@ -21,6 +21,7 @@ pub mod listing;
 pub mod mac;
 pub mod migrate;
 pub mod model;
+pub mod modules;
 pub mod nvram;
 pub mod profiles;
 #[cfg(unix)]
@@ -43,6 +44,8 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub use describe::{Build, ConfigurationId, Description, Difference};
 pub use files::{read_machine, write_machine, TooNew, FORMAT_WITH_QEMU_TABLE, MACHINE_FORMAT};
 
+pub use modules::{Cable, Module};
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Refuse a machine MAC the machine's PROM does not accept: one outside the
@@ -57,7 +60,7 @@ pub fn check_mac(build: &Build, mac: &str) -> Result<()> {
     }
     Err(format!(
         "{} needs an Ethernet address starting {prefix}, not {mac}; its PROM refuses other addresses",
-        vocabulary::get().arrangement_label(&build.topology)
+        vocabulary::get().product_label(&build.product)
     )
     .into())
 }
@@ -320,31 +323,51 @@ impl Default for Network {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// The hardware of a machine, as machine.toml says it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Machine {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub topology: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub population: Vec<u32>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub inputs: std::collections::BTreeMap<String, String>,
-    pub model: String,
-    pub nodes: u32,
-    pub cpus_per_node: u32,
-    /// The processor module, where the topology offers a choice; absent
-    /// means its default. Each node's flash records the module when the
-    /// machine is created, so it never changes afterwards, but on an O2.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: String,
+    /// The processors on each node board of a standard machine; empty where
+    /// `modules` have them.
+    pub nodes: Vec<u32>,
+    /// Exactly what the machine is made of; empty for a standard machine.
+    pub modules: Vec<Module>,
+    /// Every cable between the modules; empty for the standard cabling.
+    pub cables: Vec<Cable>,
+    /// The processor module, absent for the product's default. Each node's
+    /// flash records it, so it never changes but on an O2.
     pub processor: Option<String>,
     pub memory_per_node: String,
-    /// The chardev name of the console line, such as `ioc3_a`, when it
-    /// differs from the machine list's primary console.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The name of the console line, such as `ioc3_a`, when it differs from
+    /// the primary console.
     pub console: Option<String>,
     /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtc: Option<String>,
+    pub inputs: std::collections::BTreeMap<String, String>,
+}
+
+impl Machine {
+    /// The processors on every node board, in the order the guest numbers them.
+    pub fn boards(&self) -> impl Iterator<Item = u32> + '_ {
+        modules::boards(&self.nodes, &self.modules)
+    }
+
+    /// The CPUs on the first node board, which is what every one has in a
+    /// machine whose boards are alike.
+    pub fn cpus_per_node(&self) -> u32 {
+        self.boards().next().unwrap_or(0)
+    }
+
+    /// What asks an engine for this machine.
+    pub fn request(&self) -> describe::Request {
+        describe::Request {
+            product: self.product.clone(),
+            population: self.nodes.clone(),
+            processor: self.processor.clone(),
+            modules: self.modules.clone(),
+            cables: self.cables.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -586,7 +609,7 @@ fn check_memory(build: &Build, memory: u32) -> Result<()> {
     let accepted: Vec<_> = build.memory.accepted.iter().map(u32::to_string).collect();
     Err(format!(
         "{memory} MiB per node is not offered for {} with {} MHz {}; choose {}",
-        build.topology,
+        build.product,
         build.processor.clock_hz / 1_000_000,
         build.processor.part,
         accepted.join(", ")
@@ -674,7 +697,7 @@ pub fn validate_ports(build: &Build, ports: &[PortBinding]) -> Result<()> {
             choices.push("plp0".into());
             return Err(format!(
                 "{} has no port '{}'; choose {}",
-                build.topology,
+                build.product,
                 port.name,
                 choices.join(", ")
             )
@@ -960,22 +983,11 @@ fn create_configured_inner(
     result
 }
 
-/// What a QEMU can build, cut from its reply, with the boards' names from the
-/// older machine list.
+/// What a QEMU can build, cut from its answers.
 #[cfg(test)]
 pub(crate) fn test_machines() -> Description {
-    let json = |text| serde_json::from_str::<serde_json::Value>(text).unwrap();
-    let reply = json(include_str!("../../../tests/fixtures/describe-mips64.json"));
-    let named = json(include_str!("../../../tests/fixtures/sgi-machines.json"));
-    let mut machines = Description::read(model::QEMU_ENGINE, reply).unwrap();
-    for topology in &mut machines.topologies {
-        let old = named["topologies"].as_array().unwrap();
-        let old = old.iter().find(|t| t["name"] == *topology.name).unwrap();
-        if old["graphics"].is_object() {
-            topology.graphics = serde_json::from_value(old["graphics"].clone()).unwrap();
-        }
-    }
-    machines
+    let text = include_str!("../../../tests/fixtures/describe-mips64.json");
+    Description::read(model::QEMU_ENGINE, serde_json::from_str(text).unwrap()).unwrap()
 }
 
 /// The stand-in stores the unit tests use.
@@ -1146,16 +1158,10 @@ mod tests {
         let mut file = MachineFile {
             format: MACHINE_FORMAT,
             machine: Machine {
-                topology: Some(onyx.topology.clone()),
-                population: onyx.cpus_per_node.clone(),
-                inputs: Default::default(),
-                model: onyx.product.clone(),
-                nodes: onyx.nodes,
-                cpus_per_node: onyx.cpus_per_node[0],
-                processor: None,
+                product: onyx.product.clone(),
+                nodes: onyx.cpus_per_node.clone(),
                 memory_per_node: format!("{}MiB", onyx.memory.default),
-                console: None,
-                rtc: None,
+                ..Default::default()
             },
             identity: None,
             network: Network::default(),

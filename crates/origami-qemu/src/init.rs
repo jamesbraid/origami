@@ -19,7 +19,11 @@ pub fn init_arguments(
     io_prom: Option<&Path>,
     state: &Path,
 ) -> Result<Vec<OsString>> {
-    let mut args: Vec<OsString> = vec!["--machine".into(), launch_data(build)?.init_options.into()];
+    let mut args: Vec<OsString> = launch_data(build)?
+        .init_arguments
+        .into_iter()
+        .map(OsString::from)
+        .collect();
     if kept_prom(build).is_none() {
         args.extend(["--boot-prom".into(), boot_prom.into()]);
     }
@@ -87,7 +91,7 @@ fn firmware_in(
         .map_err(|error| with_supply_hint(error, option))
     };
     let boot_prom = image("boot-prom", boot_prom, "--prom")?
-        .ok_or_else(|| format!("{} reads no boot PROM", build.topology))?;
+        .ok_or_else(|| format!("{} reads no boot PROM", build.product))?;
     Ok((boot_prom, image("io-prom", io_prom, "--io-prom")?))
 }
 
@@ -108,7 +112,7 @@ fn read_kept_prom(build: &Build, store: &Store, path: &Path) -> Result<Vec<u8>> 
             "{} is {} bytes, and the PROM of {} is {}",
             path.display(),
             image.len(),
-            build.topology,
+            build.product,
             store.size
         )
         .into());
@@ -194,7 +198,16 @@ impl StorePreparer for InitTool<'_> {
         };
         create_state(self.0, &init_arguments(build, boot_prom, io_prom, state)?)?;
         if let Some(store) = kept {
-            fs::write(state.join(format!("{}.raw", store.name)), image)?;
+            fs::write(state.join(format!("{}.raw", store.property())), image)?;
+        }
+        // The tool names each file after the property the store goes in.
+        // One may take the name another has, so none gets its own at once.
+        let new = |store: &Store| state.join(format!("{}.new", store.file()));
+        for store in &build.stores {
+            fs::rename(state.join(format!("{}.raw", store.property())), new(store))?;
+        }
+        for store in &build.stores {
+            fs::rename(new(store), state.join(store.file()))?;
         }
         Ok(())
     }
@@ -289,7 +302,7 @@ mod tests {
     #[test]
     fn a_prom_read_at_each_start_is_kept_beside_the_stores_the_tool_makes() {
         let machines = crate::test_machines();
-        let indigo = &crate::test_build(&machines, "indigo-ip12.1");
+        let indigo = &crate::test_build(&machines, "indigo.1.r3000a-33-0m");
         let root = tempfile::tempdir().unwrap();
         let tool = crate::test_support::init_tool(root.path());
         let prom = root.path().join("prom.bin");
@@ -299,7 +312,7 @@ mod tests {
         fs::write(&prom, [7; 512]).unwrap();
         let error = create().unwrap_err().to_string();
         assert!(
-            error.contains("is 512 bytes, and the PROM of indigo-ip12 is 262144"),
+            error.contains("is 512 bytes, and the PROM of indigo is 262144"),
             "{error}"
         );
         assert!(!state.exists());
@@ -325,14 +338,26 @@ mod tests {
             .create_stores(offer, &prom, None, &state)
             .unwrap();
         for item in &offer.stores {
-            let file = state.join(format!("{}.raw", item.name));
+            let file = state.join(item.file());
             assert_eq!(fs::metadata(file).unwrap().len(), item.size);
         }
         let args = fs::read_to_string(format!("{}.args", tool.display())).unwrap();
         assert!(
-            args.starts_with("--machine\norigin200,topology=origin200,nodes=1\n"),
+            args.starts_with(
+                "--machine\norigin200,processor=r10000-180mhz-1mb,nodes=1,population=1\n--smp\n1\n"
+            ),
             "{args}"
         );
+        // A listed machine's files are named by module, which the tool does not know.
+        let mut builds = machines.builds.iter();
+        let listed = builds.find(|b| b.listed && b.product == "origin3400");
+        let state = root.path().join("listed");
+        let tool_of = InitTool(&tool);
+        tool_of
+            .create_stores(listed.unwrap(), &prom, None, &state)
+            .unwrap();
+        assert!(state.join("001c04-node0-flash.raw").is_file());
+        assert!(!state.join("node1-flash.raw").exists());
         // A tool that is not there is named in the error.
         let missing = root.path().join("absent");
         let error = InitTool(&missing)

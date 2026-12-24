@@ -2,7 +2,7 @@
 //! it and listing the description.
 
 use crate::report::{collect, Incomplete};
-use crate::Report;
+use crate::{modules, Report};
 use origami_engine::{Description, Engine};
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
@@ -90,7 +90,7 @@ pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
         report.warning(warning);
     }
     let name = origami_machine::profiles::preset_name(machines, &offer, &file.pipe)
-        .unwrap_or(&offer.topology);
+        .unwrap_or(&offer.product);
     let cpus = listing::plural(offer.cpus, "CPU");
     report.result(match &file.machine.processor {
         Some(processor) => format!("valid: {name} ({cpus}, {processor})"),
@@ -128,15 +128,18 @@ pub fn show(engine: &dyn Engine, dir: &Path) -> std::result::Result<Report, Inco
         let offer = &machines.build(&file.machine)?;
         report.detail(format!(
             "{}: {}, {}, {} per node",
-            file.machine.model,
+            file.machine.product,
             listing::plural(offer.cpus, "CPU"),
             listing::plural(offer.nodes, "node"),
             file.machine.memory_per_node,
         ));
+        if offer.modules.len() > 1 {
+            report.detail(format!("modules: {}", modules::describe(offer)));
+        }
         if vocabulary::get().onboard_display(&offer.product) {
             report.detail("graphics: built into the machine");
         } else {
-            for line in graphics::show_lines(&machines, &offer.topology, &file.pipe) {
+            for line in graphics::show_lines(offer, &file.pipe) {
                 report.detail(line);
             }
         }

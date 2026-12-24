@@ -200,6 +200,8 @@ pub fn try_lock_for_edit(dir: &Path) -> Result<Option<EditLock>> {
     }
     // Holding the lock proves any runner that named itself here is gone.
     let _ = fs::remove_file(dir.join("state/runner.pid"));
+    // Before anything is read: a change cut short may have the wrong names.
+    crate::files::settle(dir)?;
     Ok(Some(EditLock(file, Some(dunce::canonicalize(dir)?))))
 }
 
@@ -848,19 +850,13 @@ pub fn register_windows_for_id(
 
 /// Total vCPU count and memory in MiB declared in `machine.toml`.
 pub fn machine_resources(file: &crate::MachineFile) -> Result<(u32, u64)> {
-    let mem_per_node: u64 = file
-        .machine
-        .memory_per_node
-        .strip_suffix("MiB")
-        .ok_or("memory_per_node must use MiB")?
-        .parse()?;
-    let nodes = file.machine.nodes;
-    let cpus = nodes
-        .checked_mul(file.machine.cpus_per_node)
-        .ok_or("CPU count overflow")?;
-    let memory_mib = u64::from(nodes)
-        .checked_mul(mem_per_node)
-        .ok_or("memory size overflow")?;
+    let memory = file.machine.memory_per_node.strip_suffix("MiB");
+    let memory: u64 = memory.ok_or("memory must use MiB")?.parse()?;
+    let mut boards = file.machine.boards();
+    let cpus = boards.try_fold(0u32, |sum, cpus| sum.checked_add(cpus));
+    let memory_mib = memory.checked_mul(file.machine.boards().count() as u64);
+    let cpus = cpus.ok_or("CPU count overflow")?;
+    let memory_mib = memory_mib.ok_or("memory size overflow")?;
     Ok((cpus, memory_mib))
 }
 
@@ -1040,12 +1036,14 @@ mod tests {
     }
 
     #[test]
-    fn machine_resources_multiply_by_node_count() {
+    fn machine_resources_add_up_the_node_boards() {
         let mut file = crate::MachineFile::parse(
             "format = 5\n[machine]\nmodel = \"origin200\"\nnodes = 2\ncpus_per_node = 4\nmemory_per_node = \"512MiB\"\n[engine]\nid = \"qemu\"\n",
         )
         .unwrap();
         assert_eq!(machine_resources(&file).unwrap(), (8, 1024));
+        file.machine.nodes[1] = 2;
+        assert_eq!(machine_resources(&file).unwrap(), (6, 1024));
         file.machine.memory_per_node = "512".into();
         assert!(machine_resources(&file).is_err());
     }
@@ -1210,14 +1208,7 @@ mod tests {
         let store_path = base.join("state/nvram.raw");
         fs::write(&store_path, b"nvram-bytes").unwrap();
         fs::set_permissions(&store_path, fs::Permissions::from_mode(0o444)).unwrap();
-        let storage = [crate::describe::Store {
-            name: "nvram".into(),
-            size: 11,
-            initial: "nvram".into(),
-            read_only: false,
-            min_nodes: None,
-            bind: None,
-        }];
+        let storage = [crate::describe::Store::new("nvram", 11, "nvram")];
         copy_stores_for_ephemeral(&base, &eph, &storage).unwrap();
         let copied = eph.join("state/nvram.raw");
         assert_eq!(fs::read(&copied).unwrap(), b"nvram-bytes");

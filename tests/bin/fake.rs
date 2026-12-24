@@ -49,8 +49,8 @@
 //! - `serve-fails`: `instigator serve` writes to its output and its capture
 //!   directory, then exits with status 7 (with `--json`: a `stopped` error
 //!   line and status 1);
-//! - `refuse=TEXT`: with `schema-4`, QEMU refuses any machine, saying TEXT;
-//! - `schema-4`: QEMU and the init tool speak schema 4, not version 3;
+//! - `refuse=TEXT`: with `schema-5`, QEMU refuses any whole machine, saying TEXT;
+//! - `schema-5`: QEMU and the init tool speak schema 5, not version 3;
 //! - `json`: `instigator --version` says v0.6.0 and `serve --json` writes the
 //!   events of one machine's start, then exits 0 when it leaves;
 //! - `hold-loading`: with `json`, the installer load stops at 42% until the
@@ -94,8 +94,8 @@ use uds_windows::{UnixListener, UnixStream};
 const MACHINE_LIST: &str = include_str!("../fixtures/sgi-machines.json");
 const DESCRIPTION: &str = include_str!("../fixtures/describe-mips64.json");
 
-fn described(schema_4: bool) -> Result<Value, String> {
-    let text = if schema_4 { DESCRIPTION } else { MACHINE_LIST };
+fn described(schema_5: bool) -> Result<Value, String> {
+    let text = if schema_5 { DESCRIPTION } else { MACHINE_LIST };
     serde_json::from_str(text).map_err(|error| error.to_string())
 }
 
@@ -483,16 +483,18 @@ fn audio_drivers(switches: &Switches) -> Result<(), String> {
 
 /// `-qmp stdio` with no machine: what it can build, and nothing else.
 fn describe(switches: &Switches) -> Result<(), String> {
-    let mut machines = described(switches.has("schema-4"))?;
+    let mut machines = described(switches.has("schema-5"))?;
     if let Some(name) = switches.text("drop-setting") {
-        for (list, key) in [("offerings", "settings"), ("topologies", "properties")] {
+        let named = |setting: &Value| setting["name"] == name || *setting == name;
+        for (list, key) in [("offerings", "settings"), ("configurations", "properties")] {
             for entry in machines[list].as_array_mut().into_iter().flatten() {
                 if let Some(settings) = entry[key].as_array_mut() {
-                    settings.retain(|setting| setting["name"] != name);
+                    settings.retain(|setting| !named(setting));
                 }
             }
         }
     }
+    let configurations = machines["configurations"].take();
     let mut out = io::stdout();
     let reply = |out: &mut io::Stdout, value: Value| {
         let _ = writeln!(out, "{value}");
@@ -505,9 +507,15 @@ fn describe(switches: &Switches) -> Result<(), String> {
         match command.as_str() {
             "query-sgi-machines" => reply(&mut out, json!({"return": machines})),
             "check-sgi-machine" => {
-                let problem = |text| json!({"code": "board", "part": "system", "message": text});
-                let problems: Vec<_> = switches.text("refuse").map(problem).into_iter().collect();
-                reply(&mut out, json!({"return": {"problems": problems}}));
+                let asked = command_arguments(&line);
+                let found = configuration(&configurations, &asked);
+                let whole = !asked["memory-per-node-mib"].is_null();
+                let answer = match switches.text("refuse").filter(|_| whole) {
+                    Some(text) => json!({"problems": [problem(text)]}),
+                    None if found.is_none() => json!({"problems": [problem("not in the fixture")]}),
+                    None => json!({"problems": [], "configuration": found}),
+                };
+                reply(&mut out, json!({"return": answer}));
             }
             "quit" => {
                 reply(&mut out, json!({"return": {}}));
@@ -517,6 +525,30 @@ fn describe(switches: &Switches) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn problem(text: &str) -> Value {
+    json!({"code": "board", "part": "system", "message": text})
+}
+
+/// The one of `configurations` that `check-sgi-machine` was asked about.
+fn configuration(configurations: &Value, asked: &Value) -> Option<Value> {
+    let empty = Vec::new();
+    let given = |key: &str| asked.get(key).filter(|value| !value.is_null());
+    let matches = |config: &&Value| {
+        let population = config["population"].as_array().unwrap_or(&empty);
+        let cpus: u64 = population.iter().filter_map(Value::as_u64).sum();
+        config["machine"] == asked["machine"]
+            && given("processor").is_none_or(|id| config["processor"] == *id)
+            && match given("modules") {
+                Some(modules) => config["modules"] == *modules,
+                None => config["listed"] != true,
+            }
+            && given("smp").is_none_or(|smp| *smp == json!(cpus))
+            && given("nodes").is_none_or(|nodes| *nodes == json!(population.len()))
+            && given("population").is_none_or(|given| given.as_array() == Some(population))
+    };
+    configurations.as_array()?.iter().find(matches).cloned()
 }
 
 /// A run without a QMP endpoint is a foreground run: the serial console is
@@ -1325,9 +1357,9 @@ fn machine_init(args: &[String]) -> Result<(), String> {
             return Err(format!("cannot read {prom}"));
         }
     }
-    let schema_4 = Switches::from_environment().has("schema-4");
-    let machines = described(schema_4)?;
-    let stores = if schema_4 {
+    let schema_5 = Switches::from_environment().has("schema-5");
+    let machines = described(schema_5)?;
+    let stores = if schema_5 {
         stores_of(&machines, machine)
     } else {
         machines["offerings"]
@@ -1350,36 +1382,32 @@ fn machine_init(args: &[String]) -> Result<(), String> {
 /// The stores of the machine `-M` option `machine` names in full.
 fn stores_of(machines: &Value, machine: &str) -> Option<Vec<Value>> {
     let given = options(machine);
-    let nodes: u64 = given.get("nodes")?.parse().ok()?;
-    let population: Vec<u64> = given
-        .get("population")?
-        .split(':')
-        .map(|cpus| cpus.parse().ok())
-        .collect::<Option<_>>()?;
-    let topology = machines["machines"]
-        .as_array()?
-        .iter()
-        .find(|m| given.contains_key(m["name"].as_str().unwrap_or_default()))?["topologies"]
-        .as_array()?
-        .iter()
-        .find(|t| t["name"].as_str() == given.get("topology").map(String::as_str))?;
-    let has = |list: &str, wanted: &dyn Fn(&Value) -> bool| {
-        topology[list]
-            .as_array()
-            .is_some_and(|items| items.iter().any(wanted))
+    let count = |text: &str| text.parse::<u32>().ok();
+    let mut asked = json!({ "processor": given.get("processor")? });
+    if let Some(population) = given.get("population") {
+        let population: Option<Vec<_>> = population.split(':').map(count).collect();
+        asked["population"] = json!(population?);
+    }
+    let module = |index: usize| {
+        let key = |name: &str| format!("modules.{index}.{name}");
+        let nodes = (0..).map_while(|board| given.get(&key(&format!("nodes.{board}"))));
+        let nodes: Option<Vec<_>> = nodes.map(|text| count(text)).collect();
+        let (at, kind) = (given.get(&key("at"))?, given.get(&key("type"))?);
+        let mut module = json!({"at": at, "type": kind});
+        if let Some(nodes) = nodes.filter(|nodes| !nodes.is_empty()) {
+            module["nodes"] = json!(nodes);
+        }
+        Some(module)
     };
-    let known = population.len() as u64 == nodes
-        && has("populations", &|p| *p == json!(population))
-        && has("processors", &|p| {
-            p["id"].as_str() == given.get("processor").map(String::as_str)
-        });
-    let stores = topology["stores"].as_array()?.iter();
-    known.then(|| {
-        stores
-            .filter(|store| store["min-nodes"].as_u64().is_none_or(|min| nodes >= min))
-            .cloned()
-            .collect()
-    })
+    let modules: Vec<_> = (0..).map_while(module).collect();
+    if !modules.is_empty() {
+        asked["modules"] = modules.into();
+    }
+    let known = machines["machines"].as_array()?.iter();
+    let mut names = known.filter_map(|known| known["name"].as_str());
+    asked["machine"] = names.find(|name| given.contains_key(*name))?.into();
+    let found = configuration(&machines["configurations"], &asked)?;
+    found["stores"].as_array().cloned()
 }
 
 // ------------------------------------------------------------- Instigator

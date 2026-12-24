@@ -4,11 +4,10 @@ use crate::change::apply_changes;
 use crate::spec::{MachineSpec, ProductRequest};
 use crate::{Change, Report};
 use origami_engine::{Engine, EngineStores};
-use origami_machine::describe::{Firmware, Topology};
+use origami_machine::describe::{Firmware, Request};
 use origami_machine::{
-    graphics, listing, nvram, preset, profiles, read_machine, validate_create_inputs, vocabulary,
-    write_machine, Build, ConfigurationId, Description, Identity, MachineCreateOptions,
-    MachineInit, Result,
+    graphics, listing, nvram, preset, profiles, read_machine, validate_create_inputs,
+    write_machine, Build, Description, Identity, MachineCreateOptions, MachineInit, Result,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -43,7 +42,7 @@ pub fn create_product(
         let errors: Vec<_> = errors.map(ToString::to_string).collect();
         return Err(errors.join("\n").into());
     }
-    let arrangement = arrangement(&known, request)?;
+    check_product(&known, &request.product)?;
     let spec = MachineSpec {
         preset: String::new(),
         ..spec.clone()
@@ -53,7 +52,7 @@ pub fn create_product(
         let id = engine.info().id;
         let resolved = machines.as_ref().map_err(ToString::to_string);
         let resolved = resolved.and_then(|machines| {
-            configuration(machines, arrangement, &spec, request)
+            configuration(machines, &spec, request)
                 .and_then(|build| Ok((machines, plan(machines, &spec, &build)?.offer, build)))
                 .map_err(|error| error.to_string())
         });
@@ -69,59 +68,35 @@ pub fn create_product(
     Err(refusals.join("\n").into())
 }
 
-/// The arrangement `request` names, or the product's usual one, where any
-/// engine builds it.
-fn arrangement<'a>(known: &[&'a Arc<Description>], request: &ProductRequest) -> Result<&'a str> {
-    let product = &request.product;
-    let topologies = || known.iter().flat_map(|machines| &machines.topologies);
-    let mut offered: Vec<&str> = vec![];
-    for topology in topologies().filter(|t| t.product() == product) {
-        if !offered.contains(&&*topology.name) {
-            offered.push(&topology.name);
+/// Refuse a product that no engine builds, naming those that one does.
+fn check_product(known: &[&Arc<Description>], product: &str) -> Result<()> {
+    if known
+        .iter()
+        .any(|machines| machines.machine(product).is_some())
+    {
+        return Ok(());
+    }
+    let machines = known.iter().flat_map(|machines| &machines.machines);
+    let mut products: Vec<_> = machines.map(|machine| &*machine.name).collect();
+    products.sort_unstable();
+    products.dedup();
+    let with_needs = |product: &str| {
+        let ways = known.iter().filter(|m| m.machine(product).is_some());
+        let mut ways = ways.map(|machines| needs(machines, product));
+        let first = ways.next().unwrap_or_default();
+        // Another engine may build it with nothing given.
+        match first.is_empty() || ways.any(|needs| needs.is_empty()) {
+            true => product.to_owned(),
+            false => format!("{product} ({first})"),
         }
-    }
-    if offered.is_empty() {
-        let mut products: Vec<_> = topologies().map(|t| t.product()).collect();
-        products.sort_unstable();
-        products.dedup();
-        let product_needs = |product: &str| {
-            let usual = vocabulary::get().arrangement(product, None);
-            let usual = usual.map(|usual| usual.id.as_str());
-            let mut ways = known.iter().filter_map(|machines| {
-                let mut own = machines
-                    .topologies
-                    .iter()
-                    .filter(|t| t.product() == product);
-                let topology = match usual {
-                    Some(usual) => own.find(|t| t.name == usual),
-                    None => own.next(),
-                };
-                Some(needs(machines, topology?))
-            });
-            let first = ways.next().unwrap_or_default();
-            // Another engine may build it with nothing given.
-            match first.is_empty() || ways.any(|needs| needs.is_empty()) {
-                true => product.to_owned(),
-                false => format!("{product} ({first})"),
-            }
-        };
-        let products: Vec<_> = products.into_iter().map(product_needs).collect();
-        let products = products.join(", ");
-        let error = format!("no engine here builds the product {product}; choose {products}");
-        let error = known.iter().fold(error, |error, machines| {
-            machines.with_absent_programs(error)
-        });
-        return Err(error.into());
-    }
-    let usual = vocabulary::get().arrangement(product, None);
-    let wanted = request.arrangement.as_deref();
-    let wanted = wanted.or(usual.map(|usual| usual.id.as_str()));
-    let found = wanted.map_or(Some(&offered[0]), |id| offered.iter().find(|t| **t == id));
-    found.copied().ok_or_else(|| {
-        let wanted = wanted.unwrap_or_default();
-        let offered = offered.join(", ");
-        format!("no engine here builds the {product} arrangement {wanted}; choose {offered}").into()
-    })
+    };
+    let products: Vec<_> = products.into_iter().map(with_needs).collect();
+    let products = products.join(", ");
+    let error = format!("no engine here builds the product {product}; choose {products}");
+    let error = known.iter().fold(error, |error, machines| {
+        machines.with_absent_programs(error)
+    });
+    Err(error.into())
 }
 
 /// The images among `firmware` that a machine needs and nobody can download.
@@ -132,24 +107,25 @@ pub(crate) fn undownloadable(firmware: &[Firmware]) -> Vec<&Firmware> {
     missing.collect()
 }
 
-/// What `create` must be given to make a plain `topology`; empty for nothing.
-fn needs(machines: &Description, topology: &Topology) -> String {
-    let mut needs: Vec<_> = undownloadable(&topology.firmware)
+/// What `create` must be given to make a plain `product`; empty for nothing.
+fn needs(machines: &Description, product: &str) -> String {
+    let request = ProductRequest {
+        product: product.into(),
+        ..Default::default()
+    };
+    let Ok(usual) = configuration(machines, &MachineSpec::new("", ""), &request) else {
+        return String::new();
+    };
+    let mut needs: Vec<_> = undownloadable(&usual.firmware)
         .into_iter()
         .map(|image| match &*image.name {
             "io-prom" => "--io-prom".to_owned(),
             _ => "--prom".to_owned(),
         })
         .collect();
-    let usual = MachineSpec::new("", "");
-    let usual = configuration(machines, &topology.name, &usual, &Default::default());
-    let settings = usual.map(|build| build.settings).unwrap_or_default();
-    needs.extend(
-        settings
-            .iter()
-            .filter(|s| s.required && s.default.is_none())
-            .map(|setting| format!("--set {}", setting.name)),
-    );
+    let settings = usual.settings.iter();
+    let given = settings.filter(|s| s.required && s.default.is_none());
+    needs.extend(given.map(|setting| format!("--set {}", setting.name)));
     match needs.is_empty() {
         true => String::new(),
         false => format!("needs {}", needs.join(" and ")),
@@ -158,39 +134,24 @@ fn needs(machines: &Description, topology: &Topology) -> String {
 
 fn configuration(
     machines: &Description,
-    arrangement: &str,
     spec: &MachineSpec,
     request: &ProductRequest,
 ) -> Result<Build> {
-    let topology = machines
-        .topology(arrangement)
-        .ok_or_else(|| format!("it has no {arrangement}"))?;
-    let processor = match &spec.processor {
-        Some(id) => profiles::processor_option(machines, arrangement, id)?,
-        None => topology.default_processor()?,
+    let nodes = request.nodes.filter(|_| request.processors.is_none());
+    let request = Request {
+        product: request.product.clone(),
+        population: request.processors.clone().unwrap_or_default(),
+        processor: spec.processor.clone(),
+        modules: request.modules.clone(),
+        cables: request.cables.clone(),
     };
-    let offered = topology.populations_of(processor);
-    let population = request.processors.as_ref().or(offered.first());
-    let population = population.cloned().unwrap_or_default();
-    let id = ConfigurationId {
-        arrangement: arrangement.into(),
-        population,
-        processor: Some(processor.id.clone()),
-    };
-    machines.configuration(&id).ok_or_else(|| {
-        let spell = |population: &Vec<u32>| {
-            let counts: Vec<_> = population.iter().map(u32::to_string).collect();
-            counts.join(",")
-        };
-        let offered: Vec<_> = offered.iter().map(spell).collect();
-        format!(
-            "{arrangement} with {} does not take the processors {}; choose {}",
-            processor.id,
-            spell(&id.population),
-            offered.join(" or ")
-        )
-        .into()
-    })
+    let build = machines
+        .find(&request)
+        .map_err(origami_machine::describe::join)?;
+    match nodes {
+        Some(nodes) => profiles::with_nodes(machines, &build, nodes),
+        None => Ok(build),
+    }
 }
 
 /// [`create`] for a machine that starts from `preset_offer`; `spec.preset`
@@ -237,10 +198,23 @@ fn plan(machines: &Description, spec: &MachineSpec, preset_offer: &Build) -> Res
     // A pipe may sit on a node board the preset does not have, as the second
     // pipe of an Onyx2 rack does. That machine gets the nodes the pipes need,
     // with the CPUs per node the preset has.
-    let for_pipes = graphics::record(machines, &offer.topology)
-        .zip(spec.graphics.pipes)
-        .map(|(record, pipes)| graphics::nodes_for_pipes(record, pipes))
-        .filter(|nodes| *nodes > offer.nodes);
+    let most = |build: &Build| build.graphics.as_ref().map_or(0, |g| g.max_pipes);
+    let mut for_pipes = None;
+    if let Some(pipes) = spec.graphics.pipes.filter(|pipes| *pipes > most(&offer)) {
+        let standard = |b: &&Build| b.product == offer.product && !b.listed;
+        let sizes = machines
+            .builds
+            .iter()
+            .filter(standard)
+            .filter(|_| !offer.listed);
+        let fits = sizes.clone().filter(|build| most(build) >= pipes);
+        for_pipes = fits.map(|build| build.nodes).min();
+        let most = sizes.map(most).max().filter(|most| *most > 0);
+        if let (None, Some(most)) = (for_pipes, most) {
+            let product = &offer.product;
+            return Err(format!("{product} takes at most {most} graphics pipe(s)").into());
+        }
+    }
     let wanted = for_pipes.into_iter().chain(spec.nodes).max();
     let (offer, nodes_added) = match wanted {
         Some(nodes) if nodes > offer.nodes => (
@@ -249,7 +223,7 @@ fn plan(machines: &Description, spec: &MachineSpec, preset_offer: &Build) -> Res
         ),
         _ => (offer, false),
     };
-    let pipes = graphics::select(machines, &offer.topology, offer.nodes, &request)?;
+    let pipes = graphics::select(&offer, &request)?;
     let inputs = origami_machine::settings::resolve(machines, &offer, spec.settings.clone())?;
     origami_machine::validate_create_settings(
         &offer,
@@ -345,7 +319,7 @@ fn create_from_inner(
     drop(emu_ids);
     // A machine that can have graphics but has none shows nothing on the
     // PROM's default console.
-    let headless = pipe_count == 0 && graphics::record(machines, &offer.topology).is_some();
+    let headless = pipe_count == 0 && offer.graphics.is_some();
     let console = if headless {
         match prefer_serial_console(&spec.dir, &offer) {
             Ok(console) => Some(console),

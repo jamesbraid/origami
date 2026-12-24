@@ -2,7 +2,8 @@
 //! the edit lock, and what they say is data that survives a round trip.
 
 use origami_core::{
-    apply_change, apply_changes, open, validate, Change, DriveKind, DriveRequest, Kind, Report,
+    apply_change, apply_changes, open, validate, Change, DriveKind, DriveRequest, Kind,
+    ModuleChange, ModuleEdit, Report,
 };
 use origami_engine::fake::{FakeEngine, ID};
 use origami_engine::{
@@ -12,7 +13,7 @@ use origami_engine::{
 use origami_machine::dir::MachineDir;
 use origami_machine::model::{EngineChoice, Machine};
 use origami_machine::stores::FirmwareSet;
-use origami_machine::{control, Build, MachineInit, PortForward, Result};
+use origami_machine::{control, Build, MachineInit, Module, PortForward, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,7 +81,7 @@ fn fixture() -> Fixture {
     let prom = root.path().join("prom.bin");
     fs::write(&prom, vec![0; 1024]).unwrap();
     let machines = engine.describe().unwrap();
-    let offering = &machines.configurations()[0];
+    let offering = &machines.builds[0];
     let dir = root.path().join("machine");
     origami_machine::create_configured(
         &dir,
@@ -295,6 +296,17 @@ struct Listed {
     machines: Arc<Description>,
 }
 
+impl Listed {
+    fn new() -> Self {
+        let reply = include_str!("../../../tests/fixtures/describe-mips64.json");
+        let machines = Description::read("qemu", serde_json::from_str(reply).unwrap()).unwrap();
+        Self {
+            fake: FakeEngine::default(),
+            machines: Arc::new(machines),
+        }
+    }
+}
+
 impl Engine for Listed {
     fn info(&self) -> EngineInfo {
         // It stands in for QEMU, whose machines the host GPU is offered to.
@@ -329,13 +341,7 @@ impl Engine for Listed {
 /// A machine of `preset` from the fixture list, made with its default pipes.
 fn listed_machine(root: &Path, engine: &Listed, preset: &str) -> PathBuf {
     let offering = origami_machine::preset(&engine.machines, preset).unwrap();
-    let pipes = origami_machine::graphics::select(
-        &engine.machines,
-        &offering.topology,
-        offering.nodes,
-        &Default::default(),
-    )
-    .unwrap();
+    let pipes = origami_machine::graphics::select(&offering, &Default::default()).unwrap();
     let prom = root.join("prom.bin");
     fs::write(&prom, vec![0; 1024 * 1024]).unwrap();
     let dir = root.join(preset);
@@ -359,17 +365,7 @@ fn listed_machine(root: &Path, engine: &Listed, preset: &str) -> PathBuf {
 #[test]
 fn the_host_gpu_is_kept_for_a_board_that_can_draw_there_and_refused_for_one_that_cannot() {
     let root = tempfile::tempdir().unwrap();
-    let engine = Listed {
-        fake: FakeEngine::default(),
-        machines: Arc::new(
-            Description::read(
-                "qemu",
-                serde_json::from_str(include_str!("../../../tests/fixtures/describe-mips64.json"))
-                    .unwrap(),
-            )
-            .unwrap(),
-        ),
-    };
+    let engine = Listed::new();
     // A VPro board names a gpu-property.
     let fuel = listed_machine(root.path(), &engine, "fuel-1");
     assert!(!open(&engine, &fuel).unwrap().file.engine.host_gpu());
@@ -400,4 +396,151 @@ fn the_host_gpu_is_kept_for_a_board_that_can_draw_there_and_refused_for_one_that
         error.to_string().contains("needs the QEMU engine"),
         "{error}"
     );
+}
+
+fn module(at: &str, kind: &str, nodes: &[u32]) -> Module {
+    Module {
+        at: at.into(),
+        kind: kind.into(),
+        nodes: nodes.to_vec(),
+        partition: None,
+    }
+}
+
+fn change_modules(engine: &Listed, dir: &Path, edits: &[ModuleEdit]) -> Result<Report> {
+    let change = ModuleChange {
+        edits: edits.to_vec(),
+        boot_prom: Some(dir.with_file_name("prom.bin")),
+        io_prom: None,
+    };
+    apply_change(engine, dir, &Change::EditModules(change))
+}
+
+/// The first byte of `state/NAME.raw`, or none where there is no such file.
+fn mark(dir: &Path, name: &str) -> Option<u8> {
+    let bytes = fs::read(dir.join("state").join(format!("{name}.raw"))).ok()?;
+    Some(bytes[0])
+}
+
+fn set_mark(dir: &Path, name: &str, value: u8) {
+    let path = dir.join("state").join(format!("{name}.raw"));
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] = value;
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn what_a_module_held_comes_back_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let remove = |at: &str| ModuleEdit::Remove(at.into());
+
+    // A machine nobody listed the modules of has its files by number until then.
+    let dir = listed_machine(root.path(), &engine, "origin3400");
+    let text = || fs::read_to_string(dir.join("machine.toml")).unwrap();
+    set_mark(&dir, "node1-flash", 7);
+    set_mark(&dir, "node2-flash", 8);
+    change_modules(&engine, &dir, &[remove("001c07")]).unwrap();
+    assert_eq!(mark(&dir, "001c07-node0-flash"), Some(7));
+    assert_eq!(mark(&dir, "001c10-node0-flash"), Some(8));
+    assert_eq!(mark(&dir, "node1-flash"), None);
+    let back = [ModuleEdit::Set(module("001c07", "c-brick", &[4]))];
+    change_modules(&engine, &dir, &back).unwrap();
+    assert_eq!(mark(&dir, "001c07-node0-flash"), Some(7));
+    // Its modules stay listed, in the order that numbers the node boards.
+    let listed = open(&engine, &dir).unwrap().file.machine.modules;
+    let standard = engine
+        .machines
+        .configuration(&"origin3400.4-4-4-4".parse().unwrap());
+    assert_eq!(listed, standard.unwrap().modules, "{}", text());
+
+    let dir = listed_machine(root.path(), &engine, "origin3200");
+    set_mark(&dir, "nvram0", 9);
+    let i_brick = |at: &str| ModuleEdit::Set(module(at, "i-brick", &[]));
+    let swap = [remove("001i14"), i_brick("001i11")];
+    change_modules(&engine, &dir, &swap).unwrap();
+    assert_eq!(mark(&dir, "001i11-nvram0"), Some(0));
+    let back = [remove("001i11"), i_brick("001i14")];
+    change_modules(&engine, &dir, &back).unwrap();
+    assert_eq!(mark(&dir, "001i14-nvram0"), Some(9));
+}
+
+#[test]
+fn two_modules_that_swap_places_take_their_files_along() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "origin3200");
+    set_mark(&dir, "node0-flash", 4);
+    set_mark(&dir, "node1-flash", 7);
+    let go = |from: &str, to: &str| ModuleEdit::Move {
+        from: from.into(),
+        to: to.into(),
+    };
+    let error = change_modules(&engine, &dir, &[go("001c04", "001c07")]).unwrap_err();
+    assert!(error.to_string().contains("to a free location"), "{error}");
+    let swap = [
+        go("001c04", "001c30"),
+        go("001c07", "001c04"),
+        go("001c30", "001c07"),
+    ];
+    change_modules(&engine, &dir, &swap).unwrap();
+    assert_eq!(mark(&dir, "001c07-node0-flash"), Some(4));
+    assert_eq!(mark(&dir, "001c04-node0-flash"), Some(7));
+}
+
+#[test]
+fn all_cables_of_a_machine_can_be_replaced_in_one_change() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "origin3200");
+    let cables = open(&engine, &dir).unwrap().build().unwrap().cables;
+    let ends = || cables.iter().map(|cable| cable.ends.clone());
+    let out: Vec<_> = ends().map(ModuleEdit::Disconnect).collect();
+    let error = change_modules(&engine, &dir, &out).unwrap_err();
+    assert!(error.to_string().contains("every cable"), "{error}");
+    let replaced: Vec<_> = out
+        .into_iter()
+        .chain(ends().map(ModuleEdit::Connect))
+        .collect();
+    change_modules(&engine, &dir, &replaced).unwrap();
+    assert_eq!(open(&engine, &dir).unwrap().file.machine.cables, cables);
+}
+
+#[test]
+fn a_module_that_moves_keeps_its_files_and_the_console_on_it() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "origin3200");
+    let add = [ModuleEdit::Set(module("001i11", "i-brick", &[]))];
+    change_modules(&engine, &dir, &add).unwrap();
+    set_mark(&dir, "001i14-nvram0", 9);
+    let console = |at: &str| Some(format!("{at}/ioc3_a"));
+    apply_change(&engine, &dir, &Change::SetConsole(console("001i14"))).unwrap();
+
+    let (from, to) = ("001i14".into(), "001i17".into());
+    change_modules(&engine, &dir, &[ModuleEdit::Move { from, to }]).unwrap();
+    assert_eq!(mark(&dir, "001i17-nvram0"), Some(9));
+    assert_eq!(mark(&dir, "001i14-nvram0"), None);
+    let file = open(&engine, &dir).unwrap().file;
+    assert_eq!(file.machine.console, console("001i17"));
+}
+
+#[test]
+fn a_module_with_a_drive_in_it_is_not_taken_out() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "origin3200");
+    let add = [ModuleEdit::Set(module("001i11", "i-brick", &[]))];
+    change_modules(&engine, &dir, &add).unwrap();
+    let image = root.path().join("extra.img");
+    fs::write(&image, vec![0; 512]).unwrap();
+    apply_change(&engine, &dir, &attach(&image, 1)).unwrap();
+    let before = snapshot(&dir);
+    // The first bus would then be the other brick's.
+    let error = change_modules(&engine, &dir, &[ModuleEdit::Remove("001i14".into())]).unwrap_err();
+    assert!(
+        error.to_string().contains("is in the module at 001i14"),
+        "{error}"
+    );
+    assert_eq!(snapshot(&dir), before);
 }

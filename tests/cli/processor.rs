@@ -37,9 +37,7 @@ fn create_fixes_the_processor_module_in_machine_toml() {
 
     let error = create(&["--processor", "r10000-195mhz"]).unwrap_err();
     assert!(
-        error.contains(
-            "choose r10000-180mhz-1mb, r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb"
-        ),
+        error.contains("choose r10000-180mhz-1mb, r12000-270mhz-4mb, r10000-180mhz-2mb"),
         "{error}"
     );
     // 1792 MiB needs a 256 MB bank, which the 180 MHz module's PROM disables.
@@ -58,7 +56,7 @@ fn create_fixes_the_processor_module_in_machine_toml() {
     assert!(output.contains("each node has 2"), "{output}");
     let file = origami_machine::read_machine(&machine).unwrap();
     assert_eq!(file.machine.processor.as_deref(), Some("r12000-270mhz-4mb"));
-    assert_eq!(file.machine.population, [2]);
+    assert_eq!(file.machine.nodes, [2]);
     let args = support::init_args(root);
     assert!(args.contains(",processor=r12000-270mhz-4mb\n"), "{args}");
     let valid = origami(root, &["config", "validate", "-m", dir]).unwrap();
@@ -72,17 +70,17 @@ fn create_fixes_the_processor_module_in_machine_toml() {
     // A hand edit to a population the module does not come in is refused.
     let toml = machine.join("machine.toml");
     let text = fs::read_to_string(&toml).unwrap();
-    fs::write(&toml, text.replace("processors = [2]", "processors = [1]")).unwrap();
+    fs::write(&toml, text.replace("processors = 2", "processors = 1")).unwrap();
     let error = origami(root, &["config", "validate", "-m", dir]).unwrap_err();
     assert!(
-        error.contains("does not offer r12000-270mhz-4mb"),
+        error.contains("does not take the processors 1; choose 2"),
         "{error}"
     );
 
     // A machine.toml without a processor, as 0.3.0 wrote, has the default.
     let text = text
         .replace("processor = \"r12000-270mhz-4mb\"\n", "")
-        .replace("processors = [2]", "processors = [1]")
+        .replace("processors = 2", "processors = 1")
         .replace("1792MiB", "64MiB");
     fs::write(&toml, text).unwrap();
     let valid = origami(root, &["config", "validate", "-m", dir]).unwrap();

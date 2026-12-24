@@ -545,7 +545,7 @@ impl Machine {
             Err(_) => {
                 return android_machines::memory_admission(
                     None,
-                    cached.nodes,
+                    cached.boards().count() as u32,
                     cached.memory.per_node_mib,
                 )
             }
@@ -558,13 +558,18 @@ impl Machine {
             && !android_machines::is_supported_machine(
                 &self.inner.engine().info().id,
                 &model.product,
-                model.topology.as_deref(),
             )
         {
-            return android_machines::unsupported_admission(model.nodes, model.memory.per_node_mib);
+            return android_machines::unsupported_admission(
+                model.boards().count() as u32,
+                model.memory.per_node_mib,
+            );
         }
-        let mut option =
-            android_machines::memory_admission(memory, model.nodes, model.memory.per_node_mib);
+        let mut option = android_machines::memory_admission(
+            memory,
+            model.boards().count() as u32,
+            model.memory.per_node_mib,
+        );
         if self
             .inner
             .shared
@@ -574,7 +579,7 @@ impl Machine {
         {
             let result = self.inner.shared.android_memory.admission(
                 Some(&self.inner.key),
-                model.nodes,
+                model.boards().count() as u32,
                 model.memory.per_node_mib,
             );
             option.budget_bytes = result.budget;
@@ -582,7 +587,7 @@ impl Machine {
             if !option.allowed && option.problem.is_none() {
                 option.problem = android_machines::memory_admission(
                     Some(AndroidHostMemory::default()),
-                    model.nodes,
+                    model.boards().count() as u32,
                     model.memory.per_node_mib,
                 )
                 .problem;
@@ -715,9 +720,7 @@ impl Machine {
     ) -> DiagnosticsGroup {
         let model = {
             let model = self.inner.model.lock().unwrap();
-            vocabulary::get()
-                .product_label(&model.product, model.topology.as_deref())
-                .to_string()
+            vocabulary::get().product_label(&model.product).to_string()
         };
         let session = self.inner.session().ok();
         let serial = self.run_serial();
@@ -1220,6 +1223,14 @@ impl Machine {
     /// carries advice the person may need, such as a lease to clear.
     pub fn apply_change(&self, change: &Change) -> CoreResult<crate::Report> {
         self.edit(std::slice::from_ref(change))
+    }
+
+    /// The machine's modules and cables, or None where its engine cannot
+    /// change them. Off the UI thread.
+    pub fn modules(&self) -> CoreResult<Option<crate::ModuleSettings>> {
+        crate::open(self.inner.engine().as_ref(), self.inner.dir.path())
+            .and_then(|loaded| crate::ModuleSettings::read(&loaded))
+            .map_err(CoreError::machine)
     }
 
     /// The changes in order, all or none, under the same guard.
@@ -2203,11 +2214,7 @@ impl MachineInner {
                 let machines = self.engine().describe().map_err(CoreError::engine)?;
                 let model =
                     model::Machine::from_file(&machines, &file).map_err(CoreError::machine)?;
-                if !android_machines::is_supported_machine(
-                    &engine_id,
-                    &model.product,
-                    model.topology.as_deref(),
-                ) {
+                if !android_machines::is_supported_machine(&engine_id, &model.product) {
                     return Err(CoreError::new(
                         ErrorKind::Unsupported,
                         android_machines::unsupported_problem(),
@@ -2216,7 +2223,11 @@ impl MachineInner {
                 reservation = Some(
                     self.shared
                         .android_memory
-                        .reserve(&self.key, model.nodes, model.memory.per_node_mib)
+                        .reserve(
+                            &self.key,
+                            model.boards().count() as u32,
+                            model.memory.per_node_mib,
+                        )
                         .map_err(|_| {
                             if self.shared.android_memory.memory().is_none() {
                                 CoreError::new(

@@ -134,6 +134,19 @@ pub fn run(root: &Path, args: &[&str]) -> Output {
     origami(root).args(args).output().unwrap()
 }
 
+/// [`run`] with a QEMU that describes itself in schema 5: the output, or what
+/// it said on failing.
+pub fn schema_5(root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = origami(root);
+    let output = command.env("ORIGAMI_FAKE", "schema-5").args(args).output();
+    let output = output.unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    match output.status.success() {
+        true => Ok(text(&output.stdout)),
+        false => Err(text(&output.stderr)),
+    }
+}
+
 /// Standard output of `origami args`, which must succeed.
 pub fn ok(root: &Path, args: &[&str]) -> String {
     let output = run(root, args);
@@ -188,18 +201,17 @@ pub fn create(root: &Path, name: &str, preset: &str, extra: &[&str]) -> PathBuf 
 /// Whether `preset` needs an IO PROM, which a create without one downloads.
 /// A test must not depend on the network, so it supplies a synthetic one.
 fn takes_io_prom(preset: &str) -> bool {
-    let machines: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/sgi-machines.json")).unwrap();
+    let reply = include_str!("../fixtures/describe-mips64.json");
+    let reply: serde_json::Value = serde_json::from_str(reply).unwrap();
     let Some(starter) = origami_machine::vocabulary::get().starter(preset) else {
         return false;
     };
-    machines["offerings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|offering| offering["topology"] == starter.arrangement.as_str())
-        .flat_map(|offering| offering["init-inputs"].as_array().unwrap())
-        .any(|input| input["name"] == "io-prom" && input["required"] == true)
+    let configurations = reply["configurations"].as_array().unwrap().iter();
+    configurations
+        .filter(|config| config["machine"] == starter.product.as_str())
+        .filter(|config| config["listed"].is_null() == starter.modules.is_empty())
+        .flat_map(|config| config["firmware"].as_array().unwrap())
+        .any(|image| image["name"] == "io-prom" && image["required"] == true)
 }
 
 /// Poll `condition` until it holds, or fail after `timeout`.

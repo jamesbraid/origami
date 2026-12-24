@@ -1,6 +1,6 @@
 format = 6
 product = "origin200"
-processors = [1]
+processors = 1
 memory_per_node = "256MiB"
 
 [firmware.boot-prom]

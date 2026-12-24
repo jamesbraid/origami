@@ -34,7 +34,7 @@ impl Entry {
     /// The model the library row shows under the name of a stopped machine.
     pub fn model(&self) -> &str {
         match &self.summary {
-            Some(m) => m.topology_name.as_deref().unwrap_or(&m.product_label),
+            Some(m) => &m.product_label,
             None => &self.product_label,
         }
     }
@@ -111,12 +111,12 @@ pub fn read(dir: &Path) -> Entry {
             Entry {
                 dir: dir.to_path_buf(),
                 name,
-                product_label: names.product_label(&m.model, m.topology.as_deref()).into(),
-                art: crate::art::of(&m.model, m.topology.as_deref()),
+                product_label: names.product_label(&m.product).into(),
+                art: crate::art::of(&m.product),
                 error: None,
                 needs_upgrade: false,
                 system_disk: None,
-                runs_irix: names.runs_irix(&m.model),
+                runs_irix: names.runs_irix(&m.product),
                 cards: Vec::new(),
                 summary: None,
             }

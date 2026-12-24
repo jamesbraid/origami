@@ -445,16 +445,10 @@ mod tests {
         MachineFile {
             format: crate::MACHINE_FORMAT,
             machine: Machine {
-                topology: None,
-                population: vec![],
-                inputs: Default::default(),
-                model: offer.product.clone(),
-                nodes: offer.nodes,
-                cpus_per_node: offer.cpus_per_node[0],
+                product: offer.product.clone(),
+                nodes: offer.cpus_per_node.clone(),
                 memory_per_node: format!("{}MiB", offer.memory.default),
-                console: None,
-                rtc: None,
-                processor: None,
+                ..Default::default()
             },
             identity: None,
             network: Network {

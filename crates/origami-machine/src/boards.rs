@@ -6,24 +6,20 @@ use crate::{graphics, vocabulary, Build, MachineFile, OptionBoard};
 impl Description {
     /// The slot `board` names and what the engine calls the board, or why it
     /// cannot go there.
-    pub fn option_board(
+    pub fn option_board<'a>(
         &self,
-        build: &Build,
+        build: &'a Build,
         board: &OptionBoard,
-    ) -> Result<(&BoardSlot, &BoardProduct), String> {
-        let topology = &build.topology;
-        let slots = self.topology(topology).map_or(&[][..], |t| &t.board_slots);
+    ) -> Result<(&'a BoardSlot, &'a BoardProduct), String> {
+        let slots = &build.board_slots;
         let slot = slots
             .iter()
             .find(|slot| slot.name == board.slot)
-            .ok_or_else(|| format!("{topology} has no slot {}", board.slot))?;
-        if let Some(min) = slot.min_nodes.filter(|min| build.nodes < *min) {
-            return Err(format!(
-                "{topology} with {} has no slot {}; it needs {min}",
-                crate::listing::plural(build.nodes, "node"),
-                slot.name,
-            ));
-        }
+            .ok_or_else(|| {
+                let nodes = crate::listing::plural(build.nodes, "node");
+                let product = &build.product;
+                format!("{product} with {nodes} has no slot {}", board.slot)
+            })?;
         let names = vocabulary::get().exceptions(&self.engine);
         let id = &board.board;
         let engines = names.map_or(id.as_str(), |names| names.board_name(id));
@@ -72,7 +68,9 @@ impl Description {
         file: &MachineFile,
         product: &BoardProduct,
     ) -> Result<(), String> {
-        let needs = graphics::record(self, &build.topology)
+        let needs = build
+            .graphics
+            .as_ref()
             .filter(|_| !file.pipe.is_empty())
             .and_then(|record| record.machine_properties.as_ref());
         let Some(needs) = needs else { return Ok(()) };
@@ -105,7 +103,7 @@ mod tests {
             slot: graphics.map(|_| "io3"),
             ..Default::default()
         };
-        let pipes = graphics::select(&machines, &build.topology, build.nodes, &request).unwrap();
+        let pipes = graphics::select(&build, &request).unwrap();
         let mut file: MachineFile =
             crate::model::Machine::from_build(&build, None, None, pipes, BTreeMap::new()).to_file();
         file.board = boards
@@ -138,7 +136,7 @@ mod tests {
             (
                 &[("io8", "menet")][..],
                 None,
-                "origin2000-deskside with 1 node has no slot io8; it needs 2",
+                "origin2000-deskside with 1 node has no slot io8",
             ),
             (
                 &[("io1", "menet")],

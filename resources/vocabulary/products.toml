@@ -1,45 +1,30 @@
-# Arrangement ids are stored in machine.toml; the first is the default. `label` replaces the
-# product name, `model` picks another as-shipped rule, `board` is the system board.
+# Product ids are stored in machine.toml. `model` picks the as-shipped rule where it is not the product's own,
+# `processor-models` the same for a processor, and `board` is the system board.
 
 [[product]]
 id = "indy"
 name = "Indy"
 installer = "arcs"
 irix-releases = ["6.5.22", "6.2", "5.3"]
-
-[[product.arrangement]]
-id = "indy"
-name = "Indy"
 
 [[product]]
 id = "indigo"
 name = "IRIS Indigo"
-
-[[product.arrangement]]
-id = "indigo-ip20"
-label = "IRIS Indigo (R4000)"
-name = "IRIS Indigo (R4000)"
-
-[[product.arrangement]]
-id = "indigo-ip12"
-label = "IRIS Indigo (R3000)"
-name = "IRIS Indigo (R3000)"
-model = "indigo-r3000"
+processor-models = { r3000a-33-0m = "indigo-r3000" }
 
 [[product]]
 id = "indigo2"
 name = "Indigo2"
 installer = "arcs"
 irix-releases = ["6.5.22", "6.2", "5.3"]
-
-[[product.arrangement]]
-id = "indigo2"
-name = "Indigo2"
 board = "ip22"
 
-[[product.arrangement]]
-id = "indigo2_ip28"
+[[product]]
+id = "indigo2-ip28"
 name = "Indigo2 IP28"
+model = "indigo2"
+installer = "arcs"
+irix-releases = ["6.5.22", "6.2", "5.3"]
 board = "ip28"
 
 [[product]]
@@ -49,10 +34,6 @@ onboard-display = true
 replaceable-processor = true
 installer = "arcs"
 
-[[product.arrangement]]
-id = "o2"
-name = "O2"
-
 [[product]]
 id = "o2plus"
 name = "O2+"
@@ -60,15 +41,7 @@ onboard-display = true
 replaceable-processor = true
 installer = "arcs"
 
-[[product.arrangement]]
-id = "o2plus"
-name = "O2+"
-
 [[product]]
-id = "octane"
-name = "Octane"
-
-[[product.arrangement]]
 id = "octane"
 name = "Octane"
 
@@ -76,15 +49,7 @@ name = "Octane"
 id = "octane2"
 name = "Octane2"
 
-[[product.arrangement]]
-id = "octane2"
-name = "Octane2"
-
 [[product]]
-id = "fuel"
-name = "Fuel"
-
-[[product.arrangement]]
 id = "fuel"
 name = "Fuel"
 
@@ -92,455 +57,110 @@ name = "Fuel"
 id = "tezro"
 name = "Tezro"
 
-[[product.arrangement]]
-id = "tezro-ip53"
-name = "Tezro"
-
-[[product.arrangement]]
-id = "tezro-ip59"
-name = "Tezro IP59"
-
-[[product.arrangement]]
-id = "tezro-one-processor"
-name = "Tezro"
-
-[[product.arrangement]]
-id = "tezro-rack-ip53"
+[[product]]
+id = "tezro-rack"
 name = "Tezro rack"
-
-[[product.arrangement]]
-id = "tezro-rack-ip59"
-name = "Tezro rack IP59"
+model = "tezro"
 
 [[product]]
 id = "origin200"
 name = "Origin 200"
 default-memory-mib = 256
 
-[[product.arrangement]]
-id = "origin200"
-name = "Origin 200"
-modules = [{ kind = "Origin 200 module", count = 1 }]
-
-[[product.arrangement]]
-id = "origin200-dual"
-name = "Origin 200 dual"
-modules = [{ kind = "Origin 200 module", count = 2 }]
-
-[[product.arrangement]]
-id = "origin200-gigachannel"
-name = "Origin 200"
-picker-name = "Origin 200 GIGAchannel"
-modules = [{ kind = "Origin 200 module", count = 1 }, { kind = "GIGAchannel cabinet", count = 1 }]
-
-[[product.arrangement]]
-id = "origin200-gigachannel-loopback"
-modules = [{ kind = "Origin 200 module", count = 1 }]
-
 [[product]]
-id = "origin2000"
-name = "Origin 2000"
-
-[[product.arrangement]]
 id = "origin2000-deskside"
 name = "Origin 2000 deskside"
-modules = [{ kind = "deskside module", count = 1 }]
+model = "origin2000"
 
-[[product.arrangement]]
+[[product]]
 id = "origin2000-rack"
 name = "Origin 2000 rack"
-modules = [{ kind = "rack module", count = 1 }]
+model = "origin2000"
 
 [[product]]
-id = "onyx2"
-name = "Onyx2"
-
-[[product.arrangement]]
 id = "onyx2-deskside"
 name = "Onyx2 deskside"
-modules = [{ kind = "deskside module", count = 1 }]
+model = "onyx2"
 
-[[product.arrangement]]
+[[product]]
 id = "onyx2-rack"
 name = "Onyx2 rack"
-modules = [{ kind = "rack module", count = 1 }]
+model = "onyx2"
 
 [[product]]
 id = "origin300"
 name = "Origin 300"
-
-[[product.arrangement]]
-id = "origin300"
-name = "Origin 300"
-modules = [{ kind = "Origin 300 module", count = 1 }]
-
-[[product.arrangement]]
-id = "origin300-numalink-pci-expansion"
-name = "Origin 300 NUMAlink PCI expansion"
-modules = [{ kind = "Origin 300 module", count = 2 }, { kind = "PCI expansion module", count = 1 }, { kind = "NUMAlink module", count = 1 }]
-
-[[product.arrangement]]
-id = "origin300-pci-expansion"
-name = "Origin 300 PCI expansion"
-modules = [{ kind = "Origin 300 module", count = 1 }, { kind = "PCI expansion module", count = 1 }]
-
-[[product.arrangement]]
-id = "origin300-two-chassis"
-modules = [{ kind = "Origin 300 module", count = 2 }]
 
 [[product]]
 id = "origin350"
 name = "Origin 350"
 
-[[product.arrangement]]
-id = "origin350-ip53"
-name = "Origin 350"
-
-[[product.arrangement]]
-id = "origin350-ip59"
-name = "Origin 350 IP59"
-
 [[product]]
 id = "onyx350"
 name = "Onyx 350"
 
-[[product.arrangement]]
-id = "onyx350-ip53"
-name = "Onyx 350"
-
-[[product.arrangement]]
-id = "onyx350-ip59"
-name = "Onyx 350 IP59"
-
 [[product]]
-id = "origin3000"
-name = "Origin 3000"
+id = "origin3200"
+family = "origin3000"
+name = "Origin 3200"
 usb-input-only = true
 
-[[product.arrangement]]
-id = "origin3200"
-name = "Origin 3200"
-label = "Origin 3200"
-model = "origin3200"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "I-brick", count = 1 }]
+[[product]]
+id = "origin3400"
+family = "origin3000"
+name = "Origin 3400"
+usb-input-only = true
 
-[[product.arrangement]]
+[[product]]
+id = "origin3800"
+family = "origin3000"
+name = "Origin 3800"
+usb-input-only = true
+
+[[product]]
+id = "origin3900"
+family = "origin3000"
+name = "Origin 3900"
+usb-input-only = true
+
+[[product]]
 id = "onyx3000"
 name = "Onyx 3000"
-label = "Onyx 3000"
-model = "onyx3000"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "I-brick", count = 1 }, { kind = "V-brick", count = 1 }]
+usb-input-only = true
 
-[[product.arrangement]]
-id = "onyx3400-ir"
+[[product]]
+id = "onyx3400"
 name = "Onyx 3400"
-label = "Onyx 3400"
 model = "onyx3000"
-modules = [{ kind = "C-brick", count = 4 }, { kind = "R-brick", count = 1 }, { kind = "I-brick", count = 1 }, { kind = "N-brick", count = 1 }, { kind = "G-brick", count = 2 }]
-
-[[product.arrangement]]
-id = "origin3200-two-ibricks"
-label = "Origin 3200"
-model = "origin3200"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "I-brick", count = 2 }]
-
-[[product.arrangement]]
-id = "origin3200-with-ixbrick"
-label = "Origin 3200"
-model = "origin3200"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "I-brick", count = 1 }, { kind = "IX-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3200-with-pbrick"
-label = "Origin 3200"
-model = "origin3200"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "I-brick", count = 1 }, { kind = "P-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3200-with-pxbrick"
-label = "Origin 3200"
-model = "origin3200"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "I-brick", count = 1 }, { kind = "PX-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3200-xbrick"
-label = "Origin 3200"
-model = "origin3200"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "I-brick", count = 1 }, { kind = "X-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3400"
-name = "Origin 3400"
-label = "Origin 3400"
-model = "origin3400"
-modules = [{ kind = "C-brick", count = 4 }, { kind = "R-brick", count = 1 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3400-two-partitions"
-label = "Origin 3400"
-model = "origin3400"
-modules = [{ kind = "C-brick", count = 2 }, { kind = "R-brick", count = 1 }, { kind = "I-brick", count = 2 }]
-
-[[product.arrangement]]
-id = "origin3400-two-routers"
-label = "Origin 3400"
-model = "origin3400"
-modules = [{ kind = "C-brick", count = 4 }, { kind = "R-brick", count = 2 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 8 }, { kind = "R-brick", count = 2 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-64p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 16 }, { kind = "R-brick", count = 4 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-128p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 32 }, { kind = "R-brick", count = 8 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-256p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 64 }, { kind = "R-brick", count = 20 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-288p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 72 }, { kind = "R-brick", count = 24 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-320p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 80 }, { kind = "R-brick", count = 26 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-352p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 88 }, { kind = "R-brick", count = 30 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-384p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 96 }, { kind = "R-brick", count = 32 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-416p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 104 }, { kind = "R-brick", count = 36 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-448p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 112 }, { kind = "R-brick", count = 38 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-480p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 120 }, { kind = "R-brick", count = 42 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-512p"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 128 }, { kind = "R-brick", count = 44 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3800-high-bandwidth"
-label = "Origin 3800"
-model = "origin3800"
-modules = [{ kind = "C-brick", count = 8 }, { kind = "R-brick", count = 2 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-4cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 4 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-6cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 6 }, { kind = "R-brick", count = 2 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-8cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 8 }, { kind = "R-brick", count = 2 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-10cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 10 }, { kind = "R-brick", count = 4 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-12cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 12 }, { kind = "R-brick", count = 4 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-14cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 14 }, { kind = "R-brick", count = 4 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-16cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 16 }, { kind = "R-brick", count = 4 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-18cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 18 }, { kind = "R-brick", count = 18 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-20cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 20 }, { kind = "R-brick", count = 18 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-22cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 22 }, { kind = "R-brick", count = 20 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-24cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 24 }, { kind = "R-brick", count = 20 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-26cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 26 }, { kind = "R-brick", count = 22 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-28cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 28 }, { kind = "R-brick", count = 22 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-30cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 30 }, { kind = "R-brick", count = 24 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-32cx"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 32 }, { kind = "R-brick", count = 24 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-ip53"
-name = "Origin 3900"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 1 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-ip59"
-name = "Origin 3900 IP59"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 1 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-memory-node"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 1 }, { kind = "I-brick", count = 1 }]
-
-[[product.arrangement]]
-id = "origin3900-with-ixbrick"
-label = "Origin 3900"
-model = "origin3900"
-modules = [{ kind = "Cx-brick", count = 1 }, { kind = "IX-brick", count = 1 }]
+usb-input-only = true
 
 [[product]]
 id = "onyx4"
 name = "Onyx 4"
 
-[[product.arrangement]]
-id = "onyx4"
-name = "Onyx 4"
-modules = [{ kind = "compute module", count = 1 }]
-
-[[product.arrangement]]
+[[product]]
 id = "onyx4-g2"
-modules = [{ kind = "compute module", count = 1 }, { kind = "G2 graphics brick", count = 1 }]
+name = "Onyx 4 with G2 brick"
 
 [[product]]
 id = "altix330"
 name = "Altix 330"
 irix = false
 
-[[product.arrangement]]
-id = "altix330"
-modules = [{ kind = "compute module", count = 1 }]
-
 [[product]]
 id = "altix350"
 name = "Altix 350"
 irix = false
-
-[[product.arrangement]]
-id = "altix350"
-modules = [{ kind = "compute module", count = 1 }]
-
-[[product.arrangement]]
-id = "altix350-dual-plane"
-modules = [{ kind = "compute module", count = 16 }, { kind = "router module", count = 2 }]
-
-[[product.arrangement]]
-id = "altix350-ring"
-modules = [{ kind = "compute module" }]
-
-[[product.arrangement]]
-id = "altix350-single-plane"
-modules = [{ kind = "compute module", count = 16 }, { kind = "router module", count = 1 }]
 
 [[product]]
 id = "altix3000"
 name = "Altix 3000"
 irix = false
 
-[[product.arrangement]]
-id = "altix3300"
-modules = [{ kind = "C-brick", count = 1 }, { kind = "IX-brick", count = 1 }]
-
 [[product]]
 id = "prism"
 name = "Prism"
 irix = false
-
-[[product.arrangement]]
-id = "prism-power"
-modules = [{ kind = "base module", count = 1 }, { kind = "XG2N graphics module", count = 1 }]
 
 [[product]]
 id = "magnum"
@@ -548,6 +168,114 @@ name = "MIPS Magnum"
 onboard-display = true
 irix = false
 
-[[product.arrangement]]
-id = "magnum"
-name = "MIPS Magnum"
+[[module]]
+id = "c-brick"
+name = "C-brick"
+
+[[module]]
+id = "cx-brick"
+name = "Cx-brick"
+
+[[module]]
+id = "r-brick"
+name = "R-brick"
+
+[[module]]
+id = "r-brick-six-port"
+name = "R-brick with six ports"
+
+[[module]]
+id = "metarouter"
+name = "metarouter"
+
+[[module]]
+id = "repeat-router"
+name = "repeat router"
+
+[[module]]
+id = "i-brick"
+name = "I-brick"
+
+[[module]]
+id = "ix-brick"
+name = "IX-brick"
+
+[[module]]
+id = "p-brick"
+name = "P-brick"
+
+[[module]]
+id = "px-brick"
+name = "PX-brick"
+
+[[module]]
+id = "x-brick"
+name = "X-brick"
+
+[[module]]
+id = "v-brick"
+name = "V-brick"
+
+[[module]]
+id = "n-brick"
+name = "N-brick"
+
+[[module]]
+id = "g-brick"
+name = "G-brick"
+
+[[module]]
+id = "origin200-module"
+name = "Origin 200 module"
+
+[[module]]
+id = "origin200-gigachannel-module"
+name = "Origin 200 module with GIGAchannel cabinet"
+
+[[module]]
+id = "origin200-gigachannel-loopback-module"
+name = "Origin 200 module converted for GIGAchannel"
+
+[[module]]
+id = "origin300-module"
+name = "Origin 300 module"
+
+[[module]]
+id = "numalink-module"
+name = "NUMAlink module"
+
+[[module]]
+id = "pci-expansion-module"
+name = "PCI expansion module"
+
+[[module]]
+id = "altix350-module"
+name = "Altix 350 module"
+
+[[module]]
+id = "altix350-router"
+name = "Altix 350 router"
+
+[[module]]
+id = "origin2000"
+name = "Origin 2000 module"
+
+[[module]]
+id = "onyx2"
+name = "Onyx2 module"
+
+[[module]]
+id = "origin350"
+name = "Origin 350 module"
+
+[[module]]
+id = "onyx350"
+name = "Onyx 350 module"
+
+[[module]]
+id = "onyx4"
+name = "Onyx 4 module"
+
+[[module]]
+id = "tezro"
+name = "Tezro module"

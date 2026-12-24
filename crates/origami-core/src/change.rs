@@ -4,13 +4,15 @@
 
 use crate::fold::Held;
 use crate::inspect::check;
+use crate::modules::{self, Edited, ModuleChange, Relocated};
 use crate::spec::{DriveRequest, GraphicsRequest, NetworkChange, NetworkMode};
 use crate::Report;
-use origami_engine::{Description, Engine};
+use origami_engine::{Description, Engine, EngineStores};
 use origami_machine::dir::MachineDir;
+use origami_machine::model::Machine;
 use origami_machine::{
-    addressing, control, graphics, nvram, read_machine, serial, shares, vocabulary, Build, Drive,
-    MachineFile, Network, PortForward, Result, Share,
+    addressing, control, describe, graphics, nvram, read_machine, serial, shares, stores,
+    vocabulary, Build, Drive, MachineFile, Network, PortForward, Result, Share,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -58,6 +60,9 @@ pub enum Change {
         module: Option<String>,
         cpus_per_node: Option<u32>,
     },
+    /// Change the machine's modules and cables. What a module holds goes with it
+    /// when it moves, and stays in the machine's folder when it is removed.
+    EditModules(ModuleChange),
     /// Memory per node in MiB, from the list the machine's configuration accepts.
     SetMemory(u32),
     /// Machine settings, as `create --set` takes them. Each replaces the
@@ -83,6 +88,7 @@ impl Change {
             Self::DetachDrive(_) => "detaching a drive",
             Self::FoldDrive(_) => "folding a drive",
             Self::SetProcessor { .. } => "changing its processor",
+            Self::EditModules(_) => "changing its modules",
             Self::SetMemory(_) => "changing its memory",
             Self::SetSettings(_) => "changing its settings",
         }
@@ -90,31 +96,20 @@ impl Change {
 }
 
 /// Whether `file`'s engine can draw on the host GPU and one of its boards does.
-pub(crate) fn host_gpu_offered(machines: &Description, offer: &Build, file: &MachineFile) -> bool {
+pub(crate) fn host_gpu_offered(offer: &Build, file: &MachineFile) -> bool {
     file.engine.id == origami_machine::model::QEMU_ENGINE
-        && !graphics::host_gpu_properties(machines, &offer.topology, &file.pipe).is_empty()
-}
-
-/// The configurations with `offer`'s topology, nodes and processor module: the
-/// ones a processor change may move between.
-fn same_module<'a>(
-    machines: &Description,
-    offer: &'a Build,
-) -> impl Iterator<Item = Build> + use<'a> {
-    machines.configurations().into_iter().filter(move |o| {
-        o.topology == offer.topology
-            && o.nodes == offer.nodes
-            && o.processor.id == offer.processor.id
-    })
+        && !graphics::host_gpu_properties(offer, &file.pipe).is_empty()
 }
 
 /// The CPUs per node `SetProcessor` accepts for the machine of `offer`.
 pub(crate) fn cpu_counts(machines: &Description, offer: &Build) -> Vec<u32> {
-    let mut counts: Vec<u32> = same_module(machines, offer)
-        .map(|o| o.cpus_per_node[0])
-        .collect();
+    let options = machines.machine(&offer.product).map(|m| &m.processors);
+    let mut options = options.into_iter().flatten();
+    let option = options.find(|option| option.id == offer.processor.id);
+    let mut counts = option.map_or_else(Vec::new, |option| option.cpus_per_node.clone());
+    // A board without processors is a choice for a module, not for them all.
+    counts.retain(|count| *count > 0);
     counts.sort_unstable();
-    counts.dedup();
     counts
 }
 
@@ -151,6 +146,7 @@ pub(crate) fn apply_changes_with(
         store: None,
         created: vec![],
         folded: vec![],
+        moves: vec![],
         locks: vec![],
         report: Report::default(),
     };
@@ -209,12 +205,15 @@ struct Staged<'a> {
     dir: &'a Path,
     file: MachineFile,
     dirty: bool,
-    /// The NVRAM, opened by the first step that changes it and saved last.
-    store: Option<nvram::Store>,
+    /// The NVRAM and the machine it was read as, opened by the first step that
+    /// changes it and saved last.
+    store: Option<(nvram::Store, Build)>,
     /// Files made on the way, removed if a later step fails.
     created: Vec<PathBuf>,
     /// The writes that new images now have, dropped once the machine uses those.
     folded: Vec<Held>,
+    /// The stores that take other names with the machine file.
+    moves: Vec<(String, String)>,
     /// Held until the machine file is written.
     locks: Vec<origami_machine::control::EditLock>,
     report: Report,
@@ -226,7 +225,21 @@ impl Staged<'_> {
         // to be, to be given them.
         let mut file = self.file.clone();
         file.drive.retain(|drive| !drive.image.is_empty());
-        check(self.engine, self.dir, &file)
+        if self.moves.is_empty() {
+            return check(self.engine, self.dir, &file);
+        }
+        // Its stores do not have their new names yet.
+        let machines = self.engine.describe()?;
+        let mut problems = machines.check(&file);
+        if problems.is_empty() {
+            let build = machines.build(&file.machine)?;
+            let machine = Machine::from_file(&machines, &file)?;
+            problems = self.engine.problems(&machine, &build);
+        }
+        match problems.is_empty() {
+            true => Ok(machines),
+            false => Err(describe::join(problems)),
+        }
     }
 
     fn build(&self, machines: &Description) -> Result<Build> {
@@ -292,9 +305,9 @@ impl Staged<'_> {
                 if self.store.is_none() {
                     let machines = self.check()?;
                     let offer = self.build(&machines)?;
-                    self.store = Some(nvram::open(self.dir, &offer)?);
+                    self.store = Some((nvram::open(self.dir, &offer)?, offer));
                 }
-                let store = self.store.as_mut().expect("store just opened");
+                let (store, _) = self.store.as_mut().expect("store just opened");
                 let mut names = Vec::new();
                 for (name, value) in settings {
                     names.push(store.set(name, value)?);
@@ -418,6 +431,7 @@ impl Staged<'_> {
                 module,
                 cpus_per_node,
             } => self.set_processor(module.as_deref(), *cpus_per_node),
+            Change::EditModules(change) => self.edit_modules(change),
             Change::SetMemory(mib) => self.set_memory(*mib),
             Change::SetSettings(settings) => self.set_settings(settings),
         }
@@ -426,11 +440,9 @@ impl Staged<'_> {
     fn set_processor(&mut self, module: Option<&str>, cpus_per_node: Option<u32>) -> Result<()> {
         let machines = self.check()?;
         let mut offer = self.build(&machines)?;
-        let same = |module: &&str| {
-            let option =
-                origami_machine::profiles::processor_option(&machines, &offer.topology, module);
-            option.is_ok_and(|option| option.id == offer.processor.id)
-        };
+        let (names, product) = (vocabulary::get(), &offer.product);
+        let fitted = names.processor_id(&offer.processor.id, product);
+        let same = |module: &&str| names.processor_id(module, product) == fitted;
         let module = module.filter(|module| !same(module));
         let replaceable = vocabulary::get().replaceable_processor(&offer.product);
         if let (Some(module), true) = (module, replaceable) {
@@ -455,12 +467,11 @@ impl Staged<'_> {
             }
             return Ok(());
         };
-        let population = vec![cpus; offer.nodes as usize];
-        if !same_module(&machines, &offer).any(|o| o.cpus_per_node == population) {
-            let offered = cpu_counts(&machines, &offer);
+        let offered = cpu_counts(&machines, &offer);
+        if !offered.contains(&cpus) {
             return Err(format!(
                 "{} with {} takes {} CPUs per node, not {cpus}",
-                offer.topology,
+                offer.product,
                 offer.processor.id,
                 offered
                     .iter()
@@ -470,13 +481,78 @@ impl Staged<'_> {
             )
             .into());
         }
-        self.file.machine.cpus_per_node = cpus;
-        if !self.file.machine.population.is_empty() {
-            self.file.machine.population = population;
+        let machine = &mut self.file.machine;
+        let listed = machine.modules.iter_mut().flat_map(|m| &mut m.nodes);
+        for board in machine.nodes.iter_mut().chain(listed) {
+            // One without any has only memory.
+            if *board > 0 {
+                *board = cpus;
+            }
         }
         self.check()?;
         self.report
             .result(format!("processor: {cpus} CPUs per node"));
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn edit_modules(&mut self, change: &ModuleChange) -> Result<()> {
+        if !self.moves.is_empty() {
+            return Err("give every change to the modules at once".into());
+        }
+        let machines = self.check()?;
+        let old = self.build(&machines)?;
+        let machine = machines.machine(&old.product).ok_or("no such machine")?;
+        if machines.modules.is_empty() {
+            let engine = &self.file.engine.id;
+            return Err(format!("a change of its modules needs a newer {engine}").into());
+        }
+        let mut edited = Edited::new(&self.file, &old, machine)?;
+        for edit in &change.edits {
+            edited.apply(edit)?;
+        }
+        let moved = edited.moved.clone();
+        let mut file = self.file.clone();
+        edited.store(&mut file, &old)?;
+        if file.machine == self.file.machine {
+            self.report.result("modules unchanged");
+            return Ok(());
+        }
+        let new = machines.build(&file.machine)?;
+        let (old, new, moved) = (&old, &new, &moved);
+        Relocated { old, new, moved }.apply(&mut file)?;
+        self.file = file;
+        self.moves.extend(stores::renames(old, moved));
+        let lacks = |store: &&describe::Store| {
+            let file = store.file();
+            !self.moves.iter().any(|(_, to)| *to == file)
+                && !self.dir.join("state").join(&file).is_file()
+        };
+        let missing: Vec<_> = new.stores.iter().filter(lacks).collect();
+        stores::add(
+            &EngineStores(self.engine),
+            self.dir,
+            new,
+            &missing,
+            "state.modules",
+            (change.boot_prom.as_deref(), change.io_prom.as_deref()),
+        )?;
+        for store in missing {
+            self.created.push(stores::state_path(self.dir, store));
+            self.report.detail(format!("made state/{}", store.file()));
+        }
+        self.check()?;
+        for store in &old.stores {
+            let had = store.file();
+            let renamed = self.moves.iter().find(|(from, _)| *from == had);
+            let file = renamed.map_or(had, |(_, to)| to.clone());
+            if !new.stores.iter().any(|new| new.file() == file) {
+                let line = format!("state/{file} stays for when its module comes back");
+                self.report.detail(line);
+            }
+        }
+        self.report
+            .result(format!("modules: {}", modules::describe(new)));
         self.dirty = true;
         Ok(())
     }
@@ -523,7 +599,7 @@ impl Staged<'_> {
             }
             let machines = self.check()?;
             let offer = self.build(&machines)?;
-            if !host_gpu_offered(&machines, &offer, &self.file) {
+            if !host_gpu_offered(&offer, &self.file) {
                 return Err(
                     "This machine has no graphics board that supports GPU-accelerated graphics."
                         .into(),
@@ -560,12 +636,12 @@ impl Staged<'_> {
             request.settings = settings;
             request.slot = Some(&current.slot);
         }
-        let pipes = graphics::select(&machines, &offer.topology, offer.nodes, &request)?;
+        let pipes = graphics::select(&offer, &request)?;
         if pipes == self.file.pipe {
             self.report.result("graphics unchanged");
             return Ok(());
         }
-        graphics::check_change(&machines, &offer.topology, &self.file.pipe, &pipes)?;
+        graphics::check_change(&offer, &self.file.pipe, &pipes)?;
         self.file.pipe = pipes;
         self.check()?;
         self.report
@@ -773,15 +849,18 @@ impl Staged<'_> {
     /// Write the stores, then move the machine's new files into place, so a
     /// failure on the way leaves the old ones.
     fn commit(&mut self) -> Result<()> {
-        let files = match self.dirty {
+        let moves = std::mem::take(&mut self.moves);
+        let files = match self.dirty && moves.is_empty() {
             true => Some(origami_machine::files::Staged::new(self.dir, &self.file)?),
             false => None,
         };
-        if let Some(store) = &self.store {
-            nvram::save(self.dir, store)?;
+        if let Some((store, build)) = &self.store {
+            nvram::save(self.dir, build, store)?;
         }
         if let Some(files) = files {
             files.publish()?;
+        } else if self.dirty {
+            stores::move_and_write(self.dir, &self.file, moves)?;
         }
         Ok(())
     }
@@ -798,17 +877,15 @@ mod tests {
         let reply = include_str!("../../../tests/fixtures/describe-mips64.json");
         let machines = Description::read("qemu", serde_json::from_str(reply).unwrap()).unwrap();
         let offer = origami_machine::preset(&machines, preset).unwrap().clone();
-        let pipe =
-            graphics::select(&machines, &offer.topology, offer.nodes, &Default::default()).unwrap();
+        let pipe = graphics::select(&offer, &Default::default()).unwrap();
         let file = MachineFile {
             format: origami_machine::MACHINE_FORMAT,
             machine: origami_machine::Machine {
-                topology: Some(offer.topology.clone()),
-                population: offer.cpus_per_node.clone(),
+                product: offer.product.clone(),
+                nodes: offer.cpus_per_node.clone(),
+                modules: vec![],
+                cables: vec![],
                 inputs: Default::default(),
-                model: offer.product.clone(),
-                nodes: offer.nodes,
-                cpus_per_node: offer.cpus_per_node[0],
                 processor: None,
                 memory_per_node: format!("{}MiB", offer.memory.default),
                 console: None,
@@ -846,11 +923,7 @@ mod tests {
         ] {
             let (machines, file) = machine(preset, engine);
             let offer = machines.build(&file.machine).unwrap();
-            assert_eq!(
-                host_gpu_offered(&machines, &offer, &file),
-                offered,
-                "{preset}"
-            );
+            assert_eq!(host_gpu_offered(&offer, &file), offered, "{preset}");
         }
     }
 }

@@ -72,7 +72,7 @@ const APPS: &[App] = &[
         spell: loaded,
         // The file mixes loading with the pane, so a field counts only where the pane reads it.
         names: &[
-            ("nodes", "f.machine.nodes"),
+            ("nodes", "f.machine.boards"),
             ("processor", "f.machine.processor"),
             ("cpus_per_node", "f.machine.cpus_per_node"),
             ("cpus_per_node_allowed", "l.cpus"),

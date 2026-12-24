@@ -43,26 +43,30 @@ impl QemuTestEngine {
         let embedded_prom_file = embedded_prom.path().join("prom.bin");
         std::fs::write(&embedded_prom_file, [0u8; 16]).unwrap();
         let mut machines = (*fake.describe().unwrap()).clone();
-        let base = machines.topology("fake").unwrap().clone();
+        let base = machines.builds[0].clone();
+        let machine = machines.machine("fake").unwrap().clone();
         let mut products = vec![product];
         if engine_id == "qemu" {
             products.push("o2");
         }
         machines.engine = engine_id.into();
-        machines.topologies = products
-            .into_iter()
-            .map(|product| {
-                let mut topology = base.clone();
-                topology.name = product.into();
-                topology.machine = product.into();
-                topology.populations = vec![vec![1]];
-                topology.processors[0].memory.default = 64;
-                topology.processors[0].memory.accepted = vec![64, 128];
-                let fake_data = topology.engine.remove("fake").unwrap();
-                topology.engine = [(engine_id.into(), fake_data)].into();
-                topology
-            })
-            .collect();
+        let named = |product: &&str| {
+            let mut machine = machine.clone();
+            machine.name = (*product).into();
+            machine
+        };
+        machines.machines = products.iter().map(named).collect();
+        let build = |product: &str| {
+            let mut build = base.clone();
+            build.product = product.into();
+            build.id.product = product.into();
+            build.memory.default = 64;
+            build.memory.accepted = vec![64, 128];
+            let fake_data = build.engine.remove("fake").unwrap();
+            build.engine = [(engine_id.into(), fake_data)].into();
+            build
+        };
+        machines.builds = products.into_iter().map(build).collect();
         Self {
             fake,
             machines: Arc::new(machines),
@@ -76,7 +80,6 @@ impl QemuTestEngine {
         let mut model = model.clone();
         model.engine.id = "fake".into();
         model.product = "fake".into();
-        model.topology = Some("fake".into());
         model
     }
 }
@@ -398,8 +401,7 @@ fn start_refuses_an_unapproved_product_changed_after_open() {
     let editing = second.open_machine(&key).unwrap();
     let _lock = origami_machine::control::lock_for_edit(Path::new(&key), "testing").unwrap();
     let mut file = origami_machine::read_machine(Path::new(&key)).unwrap();
-    file.machine.model = "o2".into();
-    file.machine.topology = Some("o2".into());
+    file.machine.product = "o2".into();
     origami_machine::write_machine(Path::new(&key), &file).unwrap();
     drop(_lock);
 

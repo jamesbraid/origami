@@ -1,0 +1,273 @@
+# What each machine that released QEMUs and machine files know by a topology name is now: a standard machine of a
+# product, or one with a default processor or modules of its own. `nodes` is for a file that gives no processors.
+
+[standard]
+altix330 = "altix330"
+altix3300 = "altix3000"
+altix350 = "altix350"
+altix350-ring = "altix350"
+altix350-single-plane = "altix350"
+fuel = "fuel"
+indigo-ip20 = "indigo"
+indigo2_ip28 = "indigo2-ip28"
+magnum = "magnum"
+o2 = "o2"
+o2plus = "o2plus"
+octane = "octane"
+octane2 = "octane2"
+onyx2-deskside = "onyx2-deskside"
+onyx2-rack = "onyx2-rack"
+onyx3000 = "onyx3000"
+onyx3400-ir = "onyx3400"
+onyx350-ip53 = "onyx350"
+onyx4 = "onyx4"
+onyx4-g2 = "onyx4-g2"
+origin200 = "origin200"
+origin200-dual = "origin200"
+origin2000-deskside = "origin2000-deskside"
+origin2000-rack = "origin2000-rack"
+origin300 = "origin300"
+origin300-two-chassis = "origin300"
+origin3200 = "origin3200"
+origin3400 = "origin3400"
+origin350-ip53 = "origin350"
+origin3800 = "origin3800"
+origin3800-128p = "origin3800"
+origin3800-256p = "origin3800"
+origin3800-288p = "origin3800"
+origin3800-320p = "origin3800"
+origin3800-352p = "origin3800"
+origin3800-384p = "origin3800"
+origin3800-416p = "origin3800"
+origin3800-448p = "origin3800"
+origin3800-480p = "origin3800"
+origin3800-512p = "origin3800"
+origin3800-64p = "origin3800"
+origin3900-10cx = "origin3900"
+origin3900-12cx = "origin3900"
+origin3900-14cx = "origin3900"
+origin3900-16cx = "origin3900"
+origin3900-18cx = "origin3900"
+origin3900-20cx = "origin3900"
+origin3900-22cx = "origin3900"
+origin3900-24cx = "origin3900"
+origin3900-26cx = "origin3900"
+origin3900-28cx = "origin3900"
+origin3900-30cx = "origin3900"
+origin3900-32cx = "origin3900"
+origin3900-4cx = "origin3900"
+origin3900-6cx = "origin3900"
+origin3900-8cx = "origin3900"
+origin3900-ip53 = "origin3900"
+prism-power = "prism"
+tezro-ip53 = "tezro"
+tezro-one-processor = "tezro"
+tezro-rack-ip53 = "tezro-rack"
+
+[[topology]]
+name = "altix350-dual-plane"
+product = "altix350"
+modules = [
+    { at = "1", type = "altix350-module", nodes = [2] },
+    { at = "2", type = "altix350-module", nodes = [2] },
+    { at = "3", type = "altix350-module", nodes = [2] },
+    { at = "4", type = "altix350-module", nodes = [2] },
+    { at = "5", type = "altix350-module", nodes = [2] },
+    { at = "6", type = "altix350-module", nodes = [2] },
+    { at = "7", type = "altix350-module", nodes = [2] },
+    { at = "8", type = "altix350-module", nodes = [2] },
+    { at = "9", type = "altix350-module", nodes = [2] },
+    { at = "10", type = "altix350-module", nodes = [2] },
+    { at = "11", type = "altix350-module", nodes = [2] },
+    { at = "12", type = "altix350-module", nodes = [2] },
+    { at = "13", type = "altix350-module", nodes = [2] },
+    { at = "14", type = "altix350-module", nodes = [2] },
+    { at = "15", type = "altix350-module", nodes = [2] },
+    { at = "16", type = "altix350-module", nodes = [2] },
+    { at = "17", type = "altix350-router" },
+    { at = "18", type = "altix350-router" },
+]
+
+[[topology]]
+name = "indigo-ip12"
+product = "indigo"
+processor = "r3000a-33-0m"
+
+[[topology]]
+name = "onyx350-ip59"
+product = "onyx350"
+processor = "r16000-1000mhz-16mb"
+
+[[topology]]
+name = "origin200-gigachannel"
+product = "origin200"
+modules = [
+    { at = "0", type = "origin200-gigachannel-module", nodes = [2] },
+]
+
+[[topology]]
+name = "origin200-gigachannel-loopback"
+product = "origin200"
+modules = [
+    { at = "0", type = "origin200-gigachannel-loopback-module", nodes = [1] },
+]
+
+[[topology]]
+name = "origin300-numalink-pci-expansion"
+product = "origin300"
+modules = [
+    { at = "1", type = "origin300-module", nodes = [2] },
+    { at = "2", type = "origin300-module", nodes = [2] },
+    { at = "3", type = "pci-expansion-module" },
+    { at = "20", type = "numalink-module" },
+]
+
+[[topology]]
+name = "origin300-pci-expansion"
+product = "origin300"
+modules = [
+    { at = "1", type = "origin300-module", nodes = [2] },
+    { at = "2", type = "pci-expansion-module" },
+]
+
+[[topology]]
+name = "origin3200-two-ibricks"
+product = "origin3200"
+modules = [
+    { at = "001c04", type = "c-brick", nodes = [4] },
+    { at = "001c07", type = "c-brick", nodes = [4] },
+    { at = "001i14", type = "i-brick" },
+    { at = "001i11", type = "i-brick" },
+]
+
+[[topology]]
+name = "origin3200-with-ixbrick"
+product = "origin3200"
+modules = [
+    { at = "001c04", type = "c-brick", nodes = [4] },
+    { at = "001c07", type = "c-brick", nodes = [4] },
+    { at = "001i14", type = "i-brick" },
+    { at = "001i11", type = "ix-brick" },
+]
+
+[[topology]]
+name = "origin3200-with-pbrick"
+product = "origin3200"
+modules = [
+    { at = "001c04", type = "c-brick", nodes = [4] },
+    { at = "001c07", type = "c-brick", nodes = [4] },
+    { at = "001i14", type = "i-brick" },
+    { at = "001p11", type = "p-brick" },
+]
+
+[[topology]]
+name = "origin3200-with-pxbrick"
+product = "origin3200"
+modules = [
+    { at = "001c04", type = "c-brick", nodes = [4] },
+    { at = "001c07", type = "c-brick", nodes = [4] },
+    { at = "001i14", type = "i-brick" },
+    { at = "001p11", type = "px-brick" },
+]
+
+[[topology]]
+name = "origin3200-xbrick"
+product = "origin3200"
+modules = [
+    { at = "001c04", type = "c-brick", nodes = [4] },
+    { at = "001c07", type = "c-brick", nodes = [4] },
+    { at = "001i14", type = "i-brick" },
+    { at = "001x11", type = "x-brick" },
+]
+
+[[topology]]
+name = "origin3400-two-partitions"
+product = "origin3400"
+modules = [
+    { at = "001c04", type = "c-brick", nodes = [4], partition = 1 },
+    { at = "001c07", type = "c-brick", nodes = [4], partition = 2 },
+    { at = "001i16", type = "i-brick" },
+    { at = "001i18", type = "i-brick" },
+    { at = "001r20", type = "r-brick" },
+]
+
+[[topology]]
+name = "origin3400-two-routers"
+product = "origin3400"
+modules = [
+    { at = "001c04", type = "c-brick", nodes = [4] },
+    { at = "001c07", type = "c-brick", nodes = [4] },
+    { at = "001c10", type = "c-brick", nodes = [4] },
+    { at = "001c13", type = "c-brick", nodes = [4] },
+    { at = "001i16", type = "i-brick" },
+    { at = "001r19", type = "r-brick-six-port" },
+    { at = "001r25", type = "r-brick-six-port" },
+]
+
+[[topology]]
+name = "origin350-ip59"
+product = "origin350"
+processor = "r16000-1000mhz-16mb"
+
+[[topology]]
+name = "origin3800-high-bandwidth"
+product = "origin3800"
+modules = [
+    { at = "001c10", type = "c-brick", nodes = [4] },
+    { at = "001c13", type = "c-brick", nodes = [4] },
+    { at = "001c16", type = "c-brick", nodes = [4] },
+    { at = "001c21", type = "c-brick", nodes = [4] },
+    { at = "001c24", type = "c-brick", nodes = [4] },
+    { at = "001c29", type = "c-brick", nodes = [4] },
+    { at = "001c32", type = "c-brick", nodes = [4] },
+    { at = "001c35", type = "c-brick", nodes = [4] },
+    { at = "001i04", type = "i-brick" },
+    { at = "001r19", type = "r-brick" },
+    { at = "001r27", type = "r-brick" },
+]
+cables = [
+    { ends = ["001r19/1", "001r27/1"] },
+    { ends = ["001r19/6", "001r27/6"] },
+    { ends = ["001r19/7", "001r27/7"] },
+    { ends = ["001r19/8", "001r27/8"] },
+    { ends = ["001c10/link", "001r19/2"] },
+    { ends = ["001c13/link", "001r19/3"] },
+    { ends = ["001c16/link", "001r19/4"] },
+    { ends = ["001c21/link", "001r19/5"] },
+    { ends = ["001c24/link", "001r27/2"] },
+    { ends = ["001c29/link", "001r27/3"] },
+    { ends = ["001c32/link", "001r27/4"] },
+    { ends = ["001c35/link", "001r27/5"] },
+    { ends = ["001c10/xio", "001i04/a"] },
+]
+
+[[topology]]
+name = "origin3900-ip59"
+product = "origin3900"
+processor = "r16000-1000mhz-16mb"
+
+[[topology]]
+name = "origin3900-memory-node"
+product = "origin3900"
+modules = [
+    { at = "001c07", type = "cx-brick", nodes = [4, 4, 4, 0] },
+    { at = "001i16", type = "i-brick" },
+]
+
+[[topology]]
+name = "origin3900-with-ixbrick"
+product = "origin3900"
+modules = [
+    { at = "001c07", type = "cx-brick", nodes = [4, 4, 4, 4] },
+    { at = "001i16", type = "ix-brick" },
+]
+
+[[topology]]
+name = "tezro-ip59"
+product = "tezro"
+processor = "r16000-1000mhz-16mb"
+
+[[topology]]
+name = "tezro-rack-ip59"
+product = "tezro-rack"
+processor = "r16000-1000mhz-16mb"

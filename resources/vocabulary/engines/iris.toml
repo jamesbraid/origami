@@ -2,70 +2,66 @@
 # There are no stand-ins: iris has the VPro V6, V8, V10 and V12 each as a board of its own.
 
 [[machine]]
-arrangement = "indy"
+product = "indy"
 profile = "indy_ip24"
 
 [[machine]]
-arrangement = "indigo2"
+product = "indigo2"
 profile = "indigo2_ip22"
 
 [[machine]]
-arrangement = "o2"
+product = "indigo2-ip28"
+profile = "indigo2_ip28"
+
+[[machine]]
+product = "o2"
 profile = "o2_ip32"
 
 [[machine]]
-arrangement = "octane"
+product = "octane"
 profile = "octane_ip30"
 
 [[machine]]
-arrangement = "octane2"
+product = "octane2"
 profile = "octane_ip30"
 
 [[machine]]
-arrangement = "origin200"
+product = "origin200"
 profile = "origin200_ip29"
 
 [[machine]]
-arrangement = "origin2000-deskside"
+product = "origin2000-deskside"
 profile = "origin2000_ip27"
 
 [[machine]]
-arrangement = "origin2000-rack"
+product = "origin2000-rack"
 profile = "origin2000_ip27"
 
 [[machine]]
-arrangement = "onyx2-deskside"
+product = "onyx2-deskside"
 profile = "onyx2_ip27"
 
 [[machine]]
-arrangement = "fuel"
+product = "fuel"
 profile = "fuel_ip34"
 
 [[machine]]
-arrangement = "tezro-ip53"
+product = "tezro"
 profile = "tezro_ip53"
 
 [[machine]]
-arrangement = "tezro-one-processor"
-profile = "tezro_ip53"
-
-[[machine]]
-arrangement = "tezro-ip59"
-profile = "tezro_ip53"
-
-[[machine]]
-arrangement = "origin3200"
+product = "origin3200"
 profile = "origin3200_ip35"
 
 [[machine]]
-arrangement = "onyx3000"
+product = "onyx3000"
 profile = "onyx3000_ip35"
 
 # The iris Octane2 has stored this processor id.
 [[processor]]
 id = "r10000-195mhz-1mb"
 name = "r10000-195mhz"
-arrangements = ["octane2"]
+products = ["octane2"]
 
 [[graphics]]
 family = "newport"

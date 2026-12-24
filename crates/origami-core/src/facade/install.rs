@@ -562,7 +562,7 @@ impl Core {
         self.while_no_install(machine.key(), || {
             machine.edit_files(|engine, dir| {
                 let before = origami_machine::read_machine(dir)?;
-                if !vocabulary::get().runs_irix(&before.machine.model) {
+                if !vocabulary::get().runs_irix(&before.machine.product) {
                     return Err("this machine does not run IRIX".into());
                 }
                 let saved = Saved::of(dir);

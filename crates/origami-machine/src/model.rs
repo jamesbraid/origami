@@ -6,8 +6,8 @@
 
 use crate::graphics::Pipe;
 use crate::{
-    profiles, Build, Description, Drive, Identity, MachineFile, Network, OptionBoard, Part, Result,
-    Share, MACHINE_FORMAT,
+    profiles, Build, Cable, Description, Drive, Identity, MachineFile, Module, Network,
+    OptionBoard, Part, Result, Share, MACHINE_FORMAT,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -21,14 +21,12 @@ pub const QEMU_ENGINE: &str = "qemu";
 pub struct Machine {
     /// `origin200`, `octane2`, `o2` and so on: the configuration's product.
     pub product: String,
-    /// The hardware arrangement; absent from a machine made before
-    /// topologies were named.
-    pub topology: Option<String>,
-    /// CPUs per node, where the file lists them; empty means every node
-    /// has `processor.cpus_per_node`.
-    pub population: Vec<u32>,
-    pub nodes: u32,
-    pub processor: ProcessorChoice,
+    /// The next three as [`crate::Machine`] has them.
+    pub nodes: Vec<u32>,
+    pub modules: Vec<Module>,
+    pub cables: Vec<Cable>,
+    /// The processor module; absent means the product's default.
+    pub processor: Option<String>,
     pub memory: MemoryChoice,
     pub graphics: Vec<Pipe>,
     pub boards: Vec<OptionBoard>,
@@ -131,14 +129,6 @@ impl FirmwareRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProcessorChoice {
-    pub cpus_per_node: u32,
-    /// The processor module, where the topology offers a choice; absent
-    /// means its default.
-    pub module: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryChoice {
     pub per_node_mib: u32,
 }
@@ -155,10 +145,7 @@ impl StoreSet {
             build
                 .stores
                 .iter()
-                .map(|item| {
-                    let file = format!("{}.raw", item.name);
-                    (item.name.clone(), PathBuf::from("state").join(file))
-                })
+                .map(|item| (item.name.clone(), PathBuf::from("state").join(item.file())))
                 .collect(),
         )
     }
@@ -255,6 +242,11 @@ impl EngineChoice {
 }
 
 impl Machine {
+    /// As [`crate::Machine::boards`].
+    pub fn boards(&self) -> impl Iterator<Item = u32> + '_ {
+        crate::modules::boards(&self.nodes, &self.modules)
+    }
+
     /// As [`MachineFile::has_display`].
     pub fn has_display(&self) -> bool {
         !self.graphics.is_empty() || crate::vocabulary::get().onboard_display(&self.product)
@@ -274,14 +266,11 @@ impl Machine {
             .parse::<u32>()?;
         let build = &machines.build(&file.machine)?;
         Ok(Self {
-            product: file.machine.model.clone(),
-            topology: file.machine.topology.clone(),
-            population: file.machine.population.clone(),
-            nodes: file.machine.nodes,
-            processor: ProcessorChoice {
-                cpus_per_node: file.machine.cpus_per_node,
-                module: file.machine.processor.clone(),
-            },
+            product: file.machine.product.clone(),
+            nodes: file.machine.nodes.clone(),
+            modules: file.machine.modules.clone(),
+            cables: file.machine.cables.clone(),
+            processor: file.machine.processor.clone(),
             memory: MemoryChoice { per_node_mib },
             graphics: file.pipe.clone(),
             stores: StoreSet::of(build),
@@ -309,15 +298,13 @@ impl Machine {
         graphics: Vec<Pipe>,
         settings: BTreeMap<String, String>,
     ) -> Self {
+        let request = build.request();
         Self {
             product: build.product.clone(),
-            topology: Some(build.topology.clone()),
-            population: build.cpus_per_node.clone(),
-            nodes: build.nodes,
-            processor: ProcessorChoice {
-                cpus_per_node: build.cpus_per_node[0],
-                module: Some(build.processor.id.clone()),
-            },
+            nodes: request.population,
+            modules: request.modules,
+            cables: request.cables,
+            processor: request.processor,
             memory: MemoryChoice {
                 per_node_mib: memory_per_node.unwrap_or(profiles::default_memory(build)),
             },
@@ -344,13 +331,12 @@ impl Machine {
         MachineFile {
             format: MACHINE_FORMAT,
             machine: crate::Machine {
-                topology: self.topology.clone(),
-                population: self.population.clone(),
+                product: self.product.clone(),
+                nodes: self.nodes.clone(),
+                modules: self.modules.clone(),
+                cables: self.cables.clone(),
                 inputs: self.settings.clone(),
-                model: self.product.clone(),
-                nodes: self.nodes,
-                cpus_per_node: self.processor.cpus_per_node,
-                processor: self.processor.module.clone(),
+                processor: self.processor.clone(),
                 memory_per_node: format!("{}MiB", self.memory.per_node_mib),
                 console: self.console.clone(),
                 rtc: self.rtc.clone(),
@@ -387,16 +373,11 @@ mod tests {
         let mut file = MachineFile {
             format: MACHINE_FORMAT,
             machine: crate::Machine {
-                topology: Some(build.topology.clone()),
-                population: build.cpus_per_node.clone(),
+                product: build.product.clone(),
+                nodes: vec![1],
                 inputs: [("a".to_string(), "b".to_string())].into(),
-                model: build.product.clone(),
-                nodes: build.nodes,
-                cpus_per_node: build.cpus_per_node[0],
-                processor: None,
                 memory_per_node: "256MiB".into(),
-                console: None,
-                rtc: None,
+                ..Default::default()
             },
             identity: Some(Identity::new("08:00:69:12:34:56", Some(7))),
             network: Network::default(),

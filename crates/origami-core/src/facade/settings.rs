@@ -48,7 +48,7 @@ pub struct MachineSettings {
     pub processor: String,
     pub processor_part: String,
     pub cpus_per_node: u32,
-    /// The CPU counts per node the machine's topology and module take.
+    /// The CPU counts per node the machine takes with its processor module.
     pub cpus_per_node_allowed: Vec<u32>,
     pub memory_per_node_mib: u32,
     pub memory_allowed_mib: Vec<u32>,
@@ -138,6 +138,9 @@ pub fn startup_value(console: super::BootConsole) -> &'static str {
 }
 
 fn port_label(name: &str) -> String {
+    if let Some((at, own)) = name.split_once('/') {
+        return format!("{at} {}", port_label(own));
+    }
     match name {
         "l1" => "L1 system controller",
         "ioc3_a" => "Serial port A (IOC3)",
@@ -218,10 +221,10 @@ pub fn suggest_share_name(dir: &str) -> String {
 pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
     let (file, offer) = (&loaded.file, loaded.build()?);
     Ok(MachineSettings {
-        nodes: file.machine.nodes,
+        nodes: offer.nodes,
         processor: offer.processor.id.clone(),
         processor_part: offer.processor.part.clone(),
-        cpus_per_node: file.machine.cpus_per_node,
+        cpus_per_node: file.machine.cpus_per_node(),
         cpus_per_node_allowed: crate::change::cpu_counts(&loaded.machines, &offer),
         memory_per_node_mib: file
             .machine
@@ -272,7 +275,6 @@ pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
                 is_default: p.primary,
             })
             .collect(),
-        host_gpu: crate::change::host_gpu_offered(&loaded.machines, &offer, file)
-            .then(|| file.engine.host_gpu()),
+        host_gpu: crate::change::host_gpu_offered(&offer, file).then(|| file.engine.host_gpu()),
     })
 }

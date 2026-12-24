@@ -76,21 +76,20 @@ pub fn validate(machines: &Description, dir: &Path, file: &MachineFile) -> Resul
     Ok(build)
 }
 
-/// A hand-trimmed version-3 reply: one configuration of each kind the unit
-/// tests exercise.
+/// What a QEMU can build, cut from its answers.
 #[cfg(test)]
 pub(crate) fn test_machines() -> Description {
-    test_reply(include_str!("../../../tests/fixtures/sgi-machines.json"))
+    let mut machines = test_reply(include_str!("../../../tests/fixtures/describe-mips64.json"));
+    let other = include_str!("../../../tests/fixtures/describe-mips64el.json");
+    machines.merge(test_reply(other));
+    machines
 }
 
-/// The same machines as QEMU describes them in schema 4.
+/// The whole list of a released QEMU, in version 3.
 #[cfg(test)]
-pub(crate) fn test_machines_v4() -> Description {
-    let mut machines = test_reply(include_str!("../../../tests/fixtures/describe-mips64.json"));
-    machines.merge(test_reply(include_str!(
-        "../../../tests/fixtures/describe-mips64el.json"
-    )));
-    machines
+pub(crate) fn test_list_v3() -> serde_json::Value {
+    let packed = include_bytes!("../tests/fixtures/qemu-sgi-machines-11.1.90-16.json.gz");
+    serde_json::from_reader(flate2::read::GzDecoder::new(packed.as_slice())).unwrap()
 }
 
 #[cfg(test)]

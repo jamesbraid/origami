@@ -73,7 +73,7 @@ impl StatusMeta {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let (preset, forward_rules) = origami_machine::read_machine(&canonical)
-            .map(|file| (file.machine.model, file.network.forward))
+            .map(|file| (file.machine.product, file.network.forward))
             .unwrap_or_default();
         let forwards = forward_rules
             .iter()
@@ -1364,11 +1364,7 @@ impl Host {
     }
 
     fn log_path_for_stream(&self, stream: &str) -> Result<PathBuf, Reply> {
-        if stream.is_empty()
-            || stream.contains('/')
-            || stream.contains('\\')
-            || stream.contains("..")
-        {
+        if stream.is_empty() || stream.contains('\\') || stream.contains("..") {
             return Err(Reply::err(
                 ErrorKind::BadRequest,
                 format!("invalid log stream '{stream}'"),
@@ -1384,7 +1380,7 @@ impl Host {
             "shares" => logs.join("shares.log"),
             "serial" => self.link.log_path().to_path_buf(),
             other => self.lines.iter().find(|l| l.name == other).map_or_else(
-                || logs.join(format!("serial-{other}.log")),
+                || logs.join(origami_machine::serial::log_name(other)),
                 |l| l.link.log_path().to_path_buf(),
             ),
         };

@@ -85,7 +85,7 @@ fn what_qemu_says_it_would_not_build_is_refused() {
     let path = dir.to_str().unwrap();
     let mut command = support::origami(root);
     let output = command
-        .env("ORIGAMI_FAKE", "schema-4,refuse=no such board")
+        .env("ORIGAMI_FAKE", "schema-5,refuse=no such board")
         .args(["config", "set", "-m", path, "--engine", "qemu"])
         .output()
         .unwrap();

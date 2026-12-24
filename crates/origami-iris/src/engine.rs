@@ -206,7 +206,7 @@ impl Engine for IrisEngine {
                 (_, Some(kind)) => kind.blank(),
                 (other, None) => return Err(format!("iris cannot create a {other} store").into()),
             };
-            fs::write(state.join(format!("{}.raw", item.name)), bytes)?;
+            fs::write(state.join(item.file()), bytes)?;
             Ok(())
         });
         if let Err(error) = result {
@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn an_indy_needs_no_prom_file_on_any_host() {
         let engine = IrisEngine::new("origami");
-        let build = &engine.describe().unwrap().configurations()[0];
+        let build = &engine.describe().unwrap().builds[0];
         let set = engine.firmware(build, None, None).unwrap();
         assert!(set.boot_prom.is_file() && set.io_prom.is_none());
         assert!(engine.firmware(build, Some(Path::new("p")), None).is_err());
@@ -320,7 +320,7 @@ mod tests {
             io_prom: None,
         };
         let mut build = describe::description(Iris::Linked)
-            .configurations()
+            .builds
             .into_iter()
             .find(|build| build.id == "indy.1")
             .unwrap();

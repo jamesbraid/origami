@@ -41,12 +41,10 @@ pub fn unsupported_problem() -> &'static str {
     AndroidError::ThisMachineIsntSupportedOnAndroid.text()
 }
 
-pub fn is_supported_machine(engine: &str, product: &str, topology: Option<&str>) -> bool {
-    ANDROID_CONFIGURATIONS.iter().any(|approved| {
-        approved.engine == engine
-            && approved.product == product
-            && topology.is_none_or(|topology| approved.topology == topology)
-    })
+pub fn is_supported_machine(engine: &str, product: &str) -> bool {
+    ANDROID_CONFIGURATIONS
+        .iter()
+        .any(|approved| approved.engine == engine && approved.product == product)
 }
 
 pub fn filter_supported(
@@ -180,8 +178,7 @@ mod tests {
             label: product.into(),
             engine: engine.into(),
             product: product.into(),
-            topology: product.into(),
-            topology_name: product.into(),
+            product_label: product.into(),
             has_display: true,
             runs_irix: true,
             nodes: 1,
@@ -286,17 +283,11 @@ mod tests {
     }
 
     #[test]
-    fn imported_machine_start_requires_an_allowlisted_engine_product_and_topology() {
-        assert!(is_supported_machine("iris", "indy", Some("indy")));
-        assert!(is_supported_machine("qemu", "octane2", Some("octane2")));
-        assert!(!is_supported_machine("qemu", "o2", Some("o2")));
-        assert!(!is_supported_machine("iris", "octane2", Some("octane2")));
-        assert!(!is_supported_machine(
-            "qemu",
-            "octane2",
-            Some("octane2-vpro")
-        ));
-        assert!(is_supported_machine("qemu", "octane2", None));
+    fn imported_machine_start_requires_an_allowlisted_engine_and_product() {
+        assert!(is_supported_machine("iris", "indy"));
+        assert!(is_supported_machine("qemu", "octane2"));
+        assert!(!is_supported_machine("qemu", "o2"));
+        assert!(!is_supported_machine("iris", "octane2"));
     }
 
     #[test]
@@ -308,15 +299,14 @@ mod tests {
         let octane = machines.configuration(&"octane2.1".parse().unwrap());
         let accepted = octane.unwrap().memory.accepted;
         let mut summaries: Vec<_> = machines
-            .configurations()
+            .builds
             .iter()
             .map(|offering| OfferingSummary {
                 id: offering.id.to_string(),
                 label: offering.product.clone(),
                 engine: "qemu".into(),
                 product: offering.product.clone(),
-                topology: offering.topology.clone(),
-                topology_name: offering.topology.clone(),
+                product_label: offering.product.clone(),
                 has_display: true,
                 runs_irix: true,
                 nodes: offering.nodes,

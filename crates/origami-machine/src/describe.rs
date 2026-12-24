@@ -1,75 +1,51 @@
 //! What an engine can build, in its own names, and the one machine a launch
 //! reads: a [`Build`], computed from a [`Description`] when needed, never stored.
 
-use crate::{graphics, profiles, settings, vocabulary, Machine, MachineFile, Result};
+use crate::modules::{board_name, Cable, Module};
+use crate::{graphics, settings, vocabulary, Machine, MachineFile, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /// Everything one engine can build.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Debug, Default)]
 pub struct Description {
     /// The id of the engine that gave it.
-    #[serde(default)]
     pub engine: String,
-    pub topologies: Vec<Topology>,
-    /// What each property a topology lists is, written once.
-    #[serde(default)]
+    pub machines: Vec<MachineType>,
+    /// The machines of the standard sizes and processors, each whole.
+    pub builds: Vec<Build>,
+    /// The modules a machine can be made of.
+    pub modules: Vec<ModuleType>,
+    /// What each property a machine lists is, written once.
     pub properties: Vec<settings::Definition>,
-    /// The settings of the machine's own identity it takes on every topology
+    /// The settings of the machine's own identity it takes on every machine
     /// without listing them, such as `serial`.
-    #[serde(default)]
     pub identity: Vec<String>,
     /// The engine's programs that are not installed. Each builds machines of
     /// its own, which are then not in this description.
-    #[serde(default)]
     pub absent_programs: Vec<String>,
+    /// Where the engine can be asked about a machine that is not in `builds`.
+    pub ask: Option<Ask>,
 }
 
-/// One arrangement of node boards and slots, with its choices.
-#[derive(Clone, Debug, Deserialize)]
+/// A product as the engine builds it.
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct Topology {
+pub struct MachineType {
     pub name: String,
-    /// The engine's machine type that builds it, such as QEMU's `-M`.
-    #[serde(default)]
-    pub machine: String,
     /// The engine program that has it, for an engine of several.
     #[serde(default)]
     pub target: String,
-    /// Whether the machine type builds it when none is named.
+    /// The first is the default.
     #[serde(default)]
-    pub default: bool,
-    /// Whether a configuration id leaves out the default processor, though
-    /// there is a choice.
-    #[serde(default)]
-    pub plain_id: bool,
-    #[serde(default)]
-    pub description: String,
-    /// The CPUs on each node board, for each population it takes; the default
-    /// first.
-    pub populations: Vec<Vec<u32>>,
+    pub sizes: Vec<Size>,
     pub processors: Vec<ProcessorOption>,
+    /// The types of module it can list; empty for a machine that is one.
     #[serde(default)]
-    pub stores: Vec<Store>,
+    pub modules: Vec<String>,
     #[serde(default)]
-    pub firmware: Vec<Firmware>,
-    /// The graphics pipes it takes; absent where it has no graphics slot.
-    #[serde(default)]
-    pub graphics: Option<graphics::Graphics>,
-    #[serde(default)]
-    pub scsi_buses: Vec<ScsiBus>,
-    /// The slots that take option boards other than graphics.
-    #[serde(default)]
-    pub board_slots: Vec<BoardSlot>,
-    #[serde(default)]
-    pub networks: Vec<NetworkAdapter>,
-    #[serde(default)]
-    pub serial_lines: Vec<SerialLine>,
-    #[serde(default)]
-    pub properties: Vec<settings::PropertyUse>,
-    #[serde(default)]
-    pub property_groups: Vec<settings::Group>,
+    pub max_modules: Option<u32>,
     /// Whether the keyboard and mouse are on USB alone, so a launch has to
     /// attach them.
     #[serde(default)]
@@ -80,34 +56,123 @@ pub struct Topology {
     pub hostid_source: String,
     #[serde(default)]
     pub clock: Option<Clock>,
-    /// What only one engine's adapter reads, keyed by engine id.
-    #[serde(default)]
-    pub engine: BTreeMap<String, serde_json::Value>,
 }
 
-/// A processor module a topology takes.
+/// A size SGI sold: processors, and the node boards they are on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct Size {
+    pub smp: u32,
+    pub nodes: u32,
+}
+
+/// A kind of module, with what it takes.
 #[derive(Clone, Debug, Deserialize)]
+pub struct ModuleType {
+    pub name: String,
+    pub description: String,
+    /// The letter its locations have; absent for a module that is numbered.
+    #[serde(default)]
+    pub letter: Option<String>,
+    /// The most node boards it holds.
+    pub nodes: u32,
+    pub processors: Vec<ProcessorOption>,
+    pub ports: Vec<String>,
+}
+
+/// A processor module a machine takes.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ProcessorOption {
     pub id: String,
     #[serde(default)]
     pub default: bool,
-    /// The part, such as `R10000`; QEMU's `-cpu`.
+    /// The part, such as `R10000`.
     pub cpu_type: String,
     pub clock_hz: u64,
     pub cache_mib: u32,
-    /// The populations it comes in, where that is fewer than the topology's.
+    /// The counts of it a node board takes, the fullest first.
     #[serde(default)]
-    pub populations: Option<Vec<Vec<u32>>>,
+    pub cpus_per_node: Vec<u32>,
     pub memory: Memory,
-    /// Properties whose default depends on the module, in place of the
-    /// topology's of the same name.
-    #[serde(default)]
-    pub properties: Vec<settings::PropertyUse>,
+}
+
+/// A machine by what decides how it is built.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    pub product: String,
+    /// The CPUs on each node board; empty for the usual size.
+    pub population: Vec<u32>,
+    pub processor: Option<String>,
+    /// Empty for the standard machine of that size.
+    pub modules: Vec<Module>,
+    /// Empty for the standard cabling.
+    pub cables: Vec<Cable>,
+}
+
+impl Request {
+    /// The CPU count of each node board.
+    pub fn counts_mut(&mut self) -> impl Iterator<Item = &mut u32> {
+        let boards = self.modules.iter_mut().flat_map(|module| &mut module.nodes);
+        self.population.iter_mut().chain(boards)
+    }
+}
+
+type Answer = std::result::Result<serde_json::Value, Vec<Problem>>;
+type Question = dyn Fn(&MachineType, &Request) -> Answer + Send + Sync;
+
+/// Asks the engine for the configuration of one machine, once for each.
+#[derive(Clone)]
+pub struct Ask {
+    question: Arc<Question>,
+    /// Whether every standard machine is known already.
+    modules_only: bool,
+    answers: Arc<Mutex<Vec<(Request, Answer)>>>,
+}
+
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ask")
+    }
+}
+
+impl Ask {
+    pub fn new(
+        question: impl Fn(&MachineType, &Request) -> Answer + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            question: Arc::new(question),
+            modules_only: false,
+            answers: Arc::default(),
+        }
+    }
+
+    /// One asked about machines that list their modules, and no others.
+    pub fn for_modules(
+        question: impl Fn(&MachineType, &Request) -> Answer + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            modules_only: true,
+            ..Self::new(question)
+        }
+    }
+
+    fn configuration(&self, machine: &MachineType, request: &Request) -> Answer {
+        let mut answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, answer)) = answers.iter().find(|(asked, _)| asked == request) {
+            return answer.clone();
+        }
+        let answer = (self.question)(machine, request);
+        // An engine that could not be asked may answer the next time.
+        let failed = |problems: &Vec<Problem>| problems.iter().any(|p| p.code == "engine");
+        if !answer.as_ref().is_err_and(failed) {
+            answers.push((request.clone(), answer.clone()));
+        }
+        answer
+    }
 }
 
 /// The memory each node takes, in MiB.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Memory {
     #[serde(rename = "accepted-mib")]
     pub accepted: Vec<u32>,
@@ -124,8 +189,18 @@ pub struct Store {
     #[serde(default)]
     pub read_only: bool,
     pub initial: String,
+    /// The location of the module it is in; absent in a machine of one.
     #[serde(default)]
-    pub min_nodes: Option<u32>,
+    pub at: Option<String>,
+    /// Its name by location, `001c10-node3-flash`, where it has one.
+    #[serde(skip)]
+    pub place: Option<String>,
+    /// Whether its file has that name, as in a machine that lists its modules.
+    #[serde(skip)]
+    by_place: bool,
+    /// The engine's own name for it, where it is not `name`.
+    #[serde(default)]
+    pub property: Option<String>,
     /// How the engine is given the file where that is not the usual way,
     /// which only its adapter reads.
     #[serde(default)]
@@ -137,6 +212,11 @@ impl Store {
     /// starts empty, and a PROM the guest cannot write is the image itself.
     pub fn replaceable(&self) -> bool {
         self.initial == "kona-flash" || self.is_prom()
+    }
+
+    /// What the engine calls it.
+    pub fn property(&self) -> &str {
+        self.property.as_ref().unwrap_or(&self.name)
     }
 
     /// Whether it is the boot PROM image itself, which the guest cannot write.
@@ -166,6 +246,9 @@ pub struct Firmware {
 #[serde(rename_all = "kebab-case")]
 pub struct ScsiBus {
     pub bus: String,
+    /// As [`Store::at`].
+    #[serde(default)]
+    pub at: Option<String>,
     pub targets: Vec<u32>,
     /// The bus's kind, such as `fc-loop` for a Fibre Channel private loop.
     #[serde(rename = "type", default)]
@@ -173,22 +256,21 @@ pub struct ScsiBus {
     /// The block size a CD-ROM here must have for the PROM to read it.
     #[serde(default)]
     pub cdrom_block_size: Option<u32>,
-    #[serde(default)]
-    pub min_nodes: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BoardSlot {
     pub name: String,
+    /// As [`Store::at`].
+    #[serde(default)]
+    pub at: Option<String>,
     /// The board that is there when none is named.
     #[serde(default)]
     pub default: Option<String>,
     /// The `-device` properties that put a board here.
     #[serde(default)]
     pub placement: Vec<graphics::Property>,
-    #[serde(default)]
-    pub min_nodes: Option<u32>,
     #[serde(default)]
     pub products: Vec<BoardProduct>,
 }
@@ -224,8 +306,6 @@ pub struct NetworkAdapter {
     pub nic_model: Option<String>,
     #[serde(default)]
     pub nic_mac_option: Option<String>,
-    #[serde(default)]
-    pub min_nodes: Option<u32>,
 }
 
 impl NetworkAdapter {
@@ -274,12 +354,13 @@ pub struct SerialLine {
     /// that takes no choice.
     #[serde(default)]
     pub chardev: Option<String>,
+    /// As [`Store::at`].
+    #[serde(default)]
+    pub at: Option<String>,
     /// Its place in the order a launch binds serial lines; absent for a line
     /// bound some other way.
     #[serde(default)]
     pub serial: Option<u32>,
-    #[serde(default)]
-    pub min_nodes: Option<u32>,
 }
 
 /// The guest-time choices of a machine. Only the defaults matter to a
@@ -329,27 +410,37 @@ impl std::fmt::Display for Processor {
     }
 }
 
-/// One machine resolved against a description.
+/// One machine as an engine builds it.
 #[derive(Clone, Debug)]
 pub struct Build {
     pub id: ConfigurationId,
     pub product: String,
-    pub topology: String,
-    /// The engine's machine type and program; see [`Topology`].
-    pub machine: String,
+    /// The engine's program; see [`MachineType`].
     pub target: String,
     pub nodes: u32,
     /// The CPUs in all.
     pub cpus: u32,
     pub cpus_per_node: Vec<u32>,
+    /// Empty for a machine with no modules to name.
+    pub modules: Vec<Module>,
+    pub cables: Vec<Cable>,
+    /// Whether the cables are given, and not the standard ones.
+    pub cabled: bool,
+    /// Whether machine.toml lists its modules. Its files and serial lines are
+    /// then named by location, and by number otherwise.
+    pub listed: bool,
     pub hostid_source: String,
     pub processor: Processor,
-    /// Whether the processor module is another than the topology's default,
+    /// Whether the processor module is another than the product's default,
     /// which a machine then stores.
     pub selects_processor: bool,
     pub memory: Memory,
     pub stores: Vec<Store>,
     pub firmware: Vec<Firmware>,
+    /// The graphics pipes it takes; absent where it has no graphics slot.
+    pub graphics: Option<graphics::Graphics>,
+    /// The slots that take option boards other than graphics.
+    pub board_slots: Vec<BoardSlot>,
     pub scsi_buses: Vec<ScsiBus>,
     /// The settings a launch may give with `--set`.
     pub settings: Vec<settings::PropertyUse>,
@@ -360,27 +451,85 @@ pub struct Build {
     pub networks: Vec<NetworkAdapter>,
     pub usb_input: bool,
     pub clock: Option<Clock>,
+    /// What only one engine's adapter reads, keyed by engine id.
     pub engine: BTreeMap<String, serde_json::Value>,
 }
 
-/// Such as `origin200.2.r10000-180mhz-1mb`. The processor is left out where
-/// there is no choice of one.
+/// One machine as an engine writes it: what depends on its size, processor
+/// and modules.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Configuration {
+    machine: String,
+    #[serde(default)]
+    listed: bool,
+    #[serde(default)]
+    cabled: bool,
+    population: Vec<u32>,
+    processor: String,
+    #[serde(default)]
+    modules: Vec<Module>,
+    #[serde(default)]
+    cables: Vec<Cable>,
+    #[serde(default)]
+    stores: Vec<Store>,
+    #[serde(default)]
+    firmware: Vec<Firmware>,
+    #[serde(default)]
+    graphics: Option<graphics::Graphics>,
+    #[serde(default)]
+    board_slots: Vec<BoardSlot>,
+    #[serde(default)]
+    scsi_buses: Vec<ScsiBus>,
+    #[serde(default)]
+    networks: Vec<NetworkAdapter>,
+    #[serde(default)]
+    serial_lines: Vec<SerialLine>,
+    #[serde(default)]
+    properties: Vec<settings::PropertyUse>,
+    #[serde(default)]
+    property_groups: Vec<settings::Group>,
+    #[serde(default)]
+    engine: BTreeMap<String, serde_json::Value>,
+}
+
+/// Such as `origin200.2.r12000-270mhz-4mb`. The processor is left out where it
+/// is the product's default.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConfigurationId {
-    pub arrangement: String,
+    pub product: String,
     pub population: Vec<u32>,
     pub processor: Option<String>,
+    /// The modules of a machine that lists them, each `LOCATION=TYPE`.
+    pub modules: Vec<String>,
 }
 
 impl std::fmt::Display for ConfigurationId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let population: Vec<_> = self.population.iter().map(u32::to_string).collect();
-        write!(f, "{}.{}", self.arrangement, population.join("-"))?;
-        match &self.processor {
-            Some(processor) => write!(f, ".{processor}"),
-            None => Ok(()),
+        write!(f, "{}.{}", self.product, spell_population(&self.population))?;
+        if let Some(processor) = &self.processor {
+            write!(f, ".{processor}")?;
         }
+        self.modules.iter().try_for_each(|m| write!(f, "+{m}"))
     }
+}
+
+/// `2-1`, and `128x4` where many boards have the same count.
+pub(crate) fn spell_population(population: &[u32]) -> String {
+    let same = population.iter().all(|count| *count == population[0]);
+    if same && population.len() > 4 {
+        return format!("{}x{}", population.len(), population[0]);
+    }
+    let counts: Vec<_> = population.iter().map(u32::to_string).collect();
+    counts.join("-")
+}
+
+fn read_population(text: &str) -> Option<Vec<u32>> {
+    if let Some((boards, count)) = text.split_once('x') {
+        let boards = boards.parse().ok().filter(|n| (1..=1024).contains(n))?;
+        return Some(vec![count.parse().ok()?; boards]);
+    }
+    text.split('-').map(|n| n.parse().ok()).collect()
 }
 
 impl std::str::FromStr for ConfigurationId {
@@ -388,16 +537,16 @@ impl std::str::FromStr for ConfigurationId {
 
     fn from_str(text: &str) -> Result<Self> {
         let bad = || format!("{text:?} is not a machine configuration");
-        let mut parts = text.splitn(3, '.');
-        let arrangement = parts.next().filter(|name| !name.is_empty());
-        let population = parts
-            .next()
-            .and_then(|counts| counts.split('-').map(|n| n.parse().ok()).collect());
+        let mut modules = text.split('+');
+        let mut parts = modules.next().unwrap_or_default().splitn(3, '.');
+        let product = parts.next().filter(|name| !name.is_empty());
+        let population = parts.next().and_then(read_population);
         Ok(Self {
-            arrangement: arrangement.ok_or_else(bad)?.into(),
+            product: product.ok_or_else(bad)?.into(),
             population: population.ok_or_else(bad)?,
             // The app's saved lists once told iris's Octane2 apart this way.
             processor: parts.next().filter(|id| *id != "iris").map(str::to_string),
+            modules: modules.map(str::to_string).collect(),
         })
     }
 }
@@ -455,12 +604,88 @@ impl Difference {
     }
 }
 
-/// The major version of the reply form this Origami reads.
-const SCHEMA: u64 = 4;
+impl Store {
+    /// A store of `build` that the engine does not list.
+    pub fn new(name: &str, size: u64, initial: &str) -> Self {
+        Self {
+            name: name.into(),
+            size,
+            read_only: false,
+            initial: initial.into(),
+            at: None,
+            place: None,
+            by_place: false,
+            property: None,
+            bind: None,
+        }
+    }
+
+    /// Its file under `state/`.
+    pub fn file(&self) -> String {
+        self.file_named(self.by_place)
+    }
+
+    /// The file it has where its machine lists the modules, whether it does.
+    pub fn listed_file(&self) -> String {
+        self.file_named(true)
+    }
+
+    /// The file it would have if the machine were written the other way.
+    pub fn other_file(&self) -> String {
+        self.file_named(!self.by_place)
+    }
+
+    fn file_named(&self, by_place: bool) -> String {
+        let place = self.place.as_ref().filter(|_| by_place);
+        format!("{}.raw", place.unwrap_or(&self.name))
+    }
+}
+
+/// `name` split at its first number.
+fn numbered(name: &str) -> (&str, &str) {
+    let digit = |c: char| c.is_ascii_digit();
+    let start = name.find(digit).unwrap_or(name.len());
+    let rest = name[start..].trim_start_matches(digit);
+    (&name[..start], rest)
+}
+
+/// Name `stores` by module and place in it. An engine numbers them through the
+/// machine, so its numbers follow the order the modules are listed in.
+fn place_stores(stores: &mut [Store]) {
+    let mut seen: Vec<(String, String)> = vec![];
+    for store in stores {
+        let Some(at) = &store.at else { continue };
+        let (start, end) = numbered(&store.name);
+        let kind = (at.clone(), format!("{start}#{end}"));
+        let number = seen.iter().filter(|known| **known == kind).count();
+        let number = match start.len() < store.name.len() {
+            true => number.to_string(),
+            false => String::new(),
+        };
+        store.place = Some(format!("{at}-{start}{number}{end}"));
+        seen.push(kind);
+    }
+}
+
+impl SerialLine {
+    /// What it is called within its module: `ioc3_a`, where an engine that
+    /// counts the node boards has `ioc3_a_node1`.
+    pub fn own_name(&self) -> Option<String> {
+        let name = self.chardev.as_deref()?;
+        let name = name.rsplit_once('/').map_or(name, |(_, own)| own);
+        Some(match name.split_once("_node") {
+            Some((start, end)) => {
+                let end = end.trim_start_matches(|c: char| c.is_ascii_digit());
+                format!("{start}{end}")
+            }
+            None => name.into(),
+        })
+    }
+}
 
 impl Description {
-    /// The description in `reply`, which `engine` gave. New fields of a later
-    /// minor version are ignored.
+    /// The description in `reply`, which `engine` gave, with the machines of
+    /// the standard sizes as `configurations`. Unknown fields are ignored.
     pub fn read(engine: &str, reply: serde_json::Value) -> Result<Self> {
         #[derive(Deserialize)]
         struct Reply {
@@ -468,41 +693,111 @@ impl Description {
             target: String,
             machines: Vec<MachineType>,
             #[serde(default)]
-            properties: Vec<settings::Definition>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        struct MachineType {
-            name: String,
+            modules: Vec<ModuleType>,
             #[serde(default)]
-            default_topology: Option<String>,
-            topologies: Vec<Topology>,
-        }
-        let major = &reply["schema"]["major"];
-        if major.as_u64() != Some(SCHEMA) {
-            return Err(format!(
-                "{engine} describes its machines in schema {major}, and this Origami reads \
-                 schema {SCHEMA}"
-            )
-            .into());
+            properties: Vec<settings::Definition>,
+            configurations: Vec<serde_json::Value>,
         }
         let reply: Reply = serde_json::from_value(reply)?;
-        let mut topologies = vec![];
-        for machine in reply.machines {
-            for mut topology in machine.topologies {
-                topology.default = machine.default_topology.as_ref() == Some(&topology.name);
-                topology.machine.clone_from(&machine.name);
-                topology.target.clone_from(&reply.target);
-                topologies.push(topology);
+        let mut description = Self {
+            engine: engine.into(),
+            machines: reply.machines,
+            modules: reply.modules,
+            properties: reply.properties,
+            ..Self::default()
+        };
+        for machine in &mut description.machines {
+            if machine.target.is_empty() {
+                machine.target.clone_from(&reply.target);
             }
         }
-        Ok(Self {
-            engine: engine.into(),
-            topologies,
-            properties: reply.properties,
-            identity: vec![],
-            absent_programs: vec![],
+        for configuration in reply.configurations {
+            let build = description.assemble(configuration)?;
+            description.builds.push(build);
+        }
+        Ok(description)
+    }
+
+    /// The machine an engine's `configuration` is.
+    fn assemble(&self, configuration: serde_json::Value) -> Result<Build> {
+        let mut config: Configuration = serde_json::from_value(configuration)?;
+        // An engine need not say where the parts of a one-module machine are.
+        if let [only] = &config.modules[..] {
+            let stores = config.stores.iter_mut().map(|store| &mut store.at);
+            let lines = config.serial_lines.iter_mut().map(|line| &mut line.at);
+            stores
+                .chain(lines)
+                .for_each(|at| *at = Some(only.at.clone()));
+        }
+        place_stores(&mut config.stores);
+        // `properties` may leave out a setting the engine would ignore.
+        let defined = |name: &str| self.properties.iter().any(|p| p.name == name);
+        config.properties.retain(|used| defined(&used.name));
+        let machine = self.machine(&config.machine);
+        let machine =
+            machine.ok_or_else(|| format!("{} lists no {}", self.engine, config.machine))?;
+        let processor = self
+            .processors(machine, &config.modules)
+            .find(|p| p.id == config.processor)
+            .ok_or_else(|| format!("{} lists no processor {}", machine.name, config.processor))?;
+        let usual = machine.processors.iter().find(|p| p.default);
+        let selects_processor = usual.is_none_or(|usual| usual.id != processor.id);
+        let mut consoles = config.serial_lines;
+        consoles.retain(|line| line.serial.is_some());
+        consoles.sort_by_key(|line| line.serial);
+        let build = Build {
+            id: ConfigurationId {
+                product: machine.name.clone(),
+                population: config.population.clone(),
+                processor: selects_processor.then(|| processor.id.clone()),
+                modules: vec![],
+            },
+            product: machine.name.clone(),
+            target: machine.target.clone(),
+            nodes: config.population.len() as u32,
+            cpus: config.population.iter().sum(),
+            hostid_source: machine.hostid_source.clone(),
+            processor: Processor {
+                id: processor.id.clone(),
+                part: processor.cpu_type.clone(),
+                clock_hz: processor.clock_hz,
+                cache_mib: processor.cache_mib,
+            },
+            selects_processor,
+            memory: processor.memory.clone(),
+            usb_input: machine.usb_input,
+            clock: machine.clock.clone(),
+            cpus_per_node: config.population,
+            modules: config.modules,
+            cables: config.cables,
+            cabled: config.cabled,
+            listed: false,
+            stores: config.stores,
+            firmware: config.firmware,
+            graphics: config.graphics,
+            board_slots: config.board_slots,
+            scsi_buses: config.scsi_buses,
+            settings: config.properties,
+            setting_groups: config.property_groups,
+            consoles,
+            networks: config.networks,
+            engine: config.engine,
+        };
+        Ok(match config.listed {
+            true => build.listing_modules(),
+            false => build,
         })
+    }
+
+    /// The processors `machine` takes, with those only its `modules` take.
+    fn processors<'a>(
+        &'a self,
+        machine: &'a MachineType,
+        modules: &'a [Module],
+    ) -> impl Iterator<Item = &'a ProcessorOption> {
+        let kinds = modules.iter().filter_map(|m| self.module(&m.kind));
+        let own = kinds.flat_map(|kind| &kind.processors);
+        machine.processors.iter().chain(own)
     }
 
     /// `error`, which says a machine is unknown, with the programs that may
@@ -518,12 +813,18 @@ impl Description {
         }
     }
 
-    /// Add what another program of the same engine can build. A topology both
+    /// Add what another program of the same engine can build. A machine both
     /// have stays with the first.
     pub fn merge(&mut self, other: Self) {
-        for topology in other.topologies {
-            if self.topology(&topology.name).is_none() {
-                self.topologies.push(topology);
+        let ours: Vec<_> = self.machines.iter().map(|m| m.name.clone()).collect();
+        let new = |name: &String| !ours.contains(name);
+        let machines = other.machines.into_iter();
+        self.machines.extend(machines.filter(|m| new(&m.name)));
+        let builds = other.builds.into_iter();
+        self.builds.extend(builds.filter(|b| new(&b.product)));
+        for module in other.modules {
+            if self.module(&module.name).is_none() {
+                self.modules.push(module);
             }
         }
         for property in other.properties {
@@ -533,73 +834,146 @@ impl Description {
         }
     }
 
-    pub fn topology(&self, name: &str) -> Option<&Topology> {
-        self.topologies.iter().find(|t| t.name == name)
+    pub fn machine(&self, product: &str) -> Option<&MachineType> {
+        self.machines.iter().find(|m| m.name == product)
+    }
+
+    pub fn module(&self, kind: &str) -> Option<&ModuleType> {
+        self.modules.iter().find(|m| m.name == kind)
     }
 
     /// Resolve the machine `machine` describes.
     pub fn build(&self, machine: &Machine) -> Result<Build> {
-        let (topology, processor) = self.resolve(machine).map_err(join)?;
-        Ok(topology.build(processor, &profiles::population(machine)))
+        self.resolve(machine).map_err(join)
     }
 
-    /// The topology and processor of `machine`, or every reason there is none.
-    fn resolve(
-        &self,
-        machine: &Machine,
-    ) -> std::result::Result<(&Topology, &ProcessorOption), Vec<Problem>> {
-        let name = machine.topology.as_deref().unwrap_or_default();
-        let system = |code, message: String| Problem::new(code, "system", message);
-        let topology = self.topology(name).ok_or_else(|| {
-            vec![system(
-                "unknown-topology",
-                self.with_absent_programs(crate::migrate::unlisted_topology(&self.engine, name)),
-            )]
-        })?;
-        let mut problems = vec![];
-        if topology.product() != machine.model {
-            problems.push(system(
-                "unknown-topology",
-                format!("{name} is no {}", machine.model),
-            ));
-        }
-        let processor = match &machine.processor {
-            None => topology.default_processor(),
-            Some(id) => profiles::processor_option(self, name, id),
+    fn resolve(&self, machine: &Machine) -> std::result::Result<Build, Vec<Problem>> {
+        self.find(&machine.request())
+    }
+
+    /// The modules not at a location of their own that fits their type. Files
+    /// are named after locations, so nothing else may get past here.
+    fn misplaced(&self, modules: &[Module]) -> Vec<Problem> {
+        let problem = |(index, module): (usize, &Module)| {
+            let Module { at, kind, .. } = module;
+            let letter = crate::modules::location_letter(at);
+            let wants = self.module(kind).map(|kind| kind.letter.as_deref());
+            let error = if letter.is_none() {
+                format!("{at:?} is not a location: a number, or as in 001c07 a rack, letter and unit up to 62")
+            } else if modules[..index].iter().any(|other| other.at == *at) {
+                format!("two modules are at {at}")
+            } else if wants.is_some() && letter != wants {
+                let wants = wants.flatten().map_or("a number".into(), |letter| {
+                    format!("rack, letter and unit as in 001{letter}07")
+                });
+                format!("{kind} takes {wants} as its location, not {at}")
+            } else {
+                return None;
+            };
+            Some(Problem::new("module", at, error))
         };
-        let population = profiles::population(machine);
-        match &processor {
-            Err(error) => problems.push(Problem::new("processor", "processor", error)),
-            Ok(processor) if !topology.populations_of(processor).contains(&population) => problems
-                .push(Problem::new(
-                    "population",
-                    "processor",
-                    format!(
-                        "{name} does not offer {} with {population:?} CPUs per node",
-                        processor.id
-                    ),
-                )),
-            Ok(_) => (),
+        modules.iter().enumerate().filter_map(problem).collect()
+    }
+
+    /// The machine `request` describes, or every reason there is none.
+    pub fn find(&self, request: &Request) -> std::result::Result<Build, Vec<Problem>> {
+        let product = &request.product;
+        let problem = |code, part, message| vec![Problem::new(code, part, message)];
+        let machine = self.machine(product).ok_or_else(|| {
+            let error = format!("{} has no {product}", self.engine);
+            problem("machine", "system", self.with_absent_programs(error))
+        })?;
+        let made_of = |build: &&Build| {
+            build.product == *product
+                && match request.modules.is_empty() {
+                    true => !build.listed,
+                    false => {
+                        let cables = &request.cables;
+                        build.modules == request.modules
+                            && match cables.is_empty() {
+                                true => !build.cabled,
+                                false => same_cables(&build.cables, cables),
+                            }
+                    }
+                }
+        };
+        let sized = |build: &&Build| {
+            request.population.is_empty() || build.cpus_per_node == request.population
+        };
+        let processor = |build: &&Build| match &request.processor {
+            None => !build.selects_processor,
+            Some(id) => names_processor(product, &build.processor.id, id),
+        };
+        let as_written = |build: Build| match request.modules.is_empty() {
+            true => build,
+            false => Build {
+                cabled: !request.cables.is_empty(),
+                ..build.listing_modules()
+            },
+        };
+        let problems = self.misplaced(&request.modules);
+        if !problems.is_empty() {
+            return Err(problems);
         }
-        if population.len() != machine.nodes as usize {
-            problems.push(system(
-                "population",
-                format!(
-                    "the population lists {} nodes, not {}",
-                    population.len(),
-                    machine.nodes
-                ),
-            ));
+        let usual = |build: &&Build| {
+            let size = machine.sizes.first();
+            size.is_some_and(|size| (size.nodes, size.smp) == (build.nodes, build.cpus))
+        };
+        let found = self.builds.iter().filter(made_of).filter(sized);
+        if let Some(build) = found.filter(processor).min_by_key(|build| !usual(build)) {
+            return Ok(as_written(build.clone()));
         }
-        match processor {
-            Ok(processor) if problems.is_empty() => Ok((topology, processor)),
-            _ => Err(problems),
+        let id = match &request.processor {
+            None => None,
+            Some(id) => {
+                let mut known = self.processors(machine, &request.modules);
+                let known = known.find(|p| names_processor(product, &p.id, id));
+                Some(known.map(|p| p.id.clone()).ok_or_else(|| {
+                    let error = crate::profiles::no_processor(machine, id);
+                    problem("processor", "processor", error)
+                })?)
+            }
+        };
+        let ask = self.ask.as_ref();
+        if let Some(ask) = ask.filter(|ask| !ask.modules_only || !request.modules.is_empty()) {
+            let request = Request {
+                processor: id,
+                ..request.clone()
+            };
+            let answer = ask.configuration(machine, &request)?;
+            let build = self.assemble(answer).map(as_written);
+            return build.map_err(|error| problem("engine", "system", error.to_string()));
         }
+        if !request.modules.is_empty() {
+            let error = format!("{} does not build this {product}", self.engine);
+            return Err(problem("module", "system", error));
+        }
+        let mut offered: Vec<_> = self
+            .builds
+            .iter()
+            .filter(made_of)
+            .filter(processor)
+            .collect();
+        offered.dedup_by_key(|build| build.cpus_per_node.clone());
+        let offered: Vec<_> = offered
+            .iter()
+            .map(|b| spell_population(&b.cpus_per_node))
+            .collect();
+        Err(problem(
+            "population",
+            "processor",
+            format!(
+                "{product} with {} does not take the processors {}; choose {}",
+                id.as_deref().unwrap_or("its usual processor"),
+                spell_population(&request.population),
+                offered.join(" or ")
+            ),
+        ))
     }
 
     /// Every reason this engine cannot build the machine `file` describes.
     pub fn check(&self, file: &MachineFile) -> Vec<Problem> {
-        let build = match self.build_or_problems(&file.machine) {
+        let build = match self.resolve(&file.machine) {
             Ok(build) => build,
             Err(problems) => return problems,
         };
@@ -621,11 +995,6 @@ impl Description {
         problems
     }
 
-    fn build_or_problems(&self, machine: &Machine) -> std::result::Result<Build, Vec<Problem>> {
-        let (topology, processor) = self.resolve(machine)?;
-        Ok(topology.build(processor, &profiles::population(machine)))
-    }
-
     /// What `build` does not take of the machine's memory, graphics, settings
     /// and console.
     pub(crate) fn choice_problems(&self, build: &Build, file: &MachineFile) -> Vec<Problem> {
@@ -635,12 +1004,7 @@ impl Description {
         if let Err(error) = memory {
             problems.push(Problem::new("memory", "memory", error));
         }
-        problems.extend(graphics::problems(
-            self,
-            &build.topology,
-            build.nodes,
-            &file.pipe,
-        ));
+        problems.extend(graphics::problems(build, &file.pipe));
         if let Err(error) = settings::validate(self, build, &self.inputs(build, file)) {
             problems.push(Problem::new("setting", "system", error));
         }
@@ -758,138 +1122,61 @@ impl Description {
         (problems, differences)
     }
 
-    /// Every machine it can build, before memory and boards: a list to pick
-    /// from.
-    pub fn configurations(&self) -> Vec<Build> {
-        self.topologies
-            .iter()
-            .flat_map(|topology| {
-                topology.processors.iter().flat_map(move |processor| {
-                    topology
-                        .populations_of(processor)
-                        .iter()
-                        .map(move |population| topology.build(processor, population))
-                })
-            })
-            .collect()
-    }
-
-    /// The configuration `id` names, which may leave the processor to the
-    /// default or name the default.
+    /// The standard machine `id` names.
     pub fn configuration(&self, id: &ConfigurationId) -> Option<Build> {
-        let topology = self.topology(&id.arrangement)?;
-        let processor = match &id.processor {
-            None => topology.default_processor().ok()?,
-            Some(id) => topology.processor(id)?,
+        let mut builds = self.builds.iter().filter(|build| {
+            let own = &build.id;
+            (&own.product, &own.population, &own.modules)
+                == (&id.product, &id.population, &id.modules)
+        });
+        let processor = |build: &&Build| match &id.processor {
+            None => !build.selects_processor,
+            Some(name) => names_processor(&id.product, &build.processor.id, name),
         };
-        topology
-            .populations_of(processor)
-            .contains(&id.population)
-            .then(|| topology.build(processor, &id.population))
+        builds.find(processor).cloned()
     }
+}
+
+/// Whether `name` is the processor `id` of `product`, as this engine, another
+/// or the vocabulary calls it: a stored machine may have any of them.
+fn names_processor(product: &str, id: &str, name: &str) -> bool {
+    let ours = |name| vocabulary::get().processor_id(name, product);
+    id == name || ours(id) == ours(name)
+}
+
+/// Whether both lists join the same ports.
+fn same_cables(a: &[Cable], b: &[Cable]) -> bool {
+    let sorted = |cables: &[Cable]| {
+        let mut ends: Vec<_> = cables.iter().map(|cable| cable.ends.clone()).collect();
+        ends.iter_mut().for_each(|ends| ends.sort());
+        ends.sort();
+        ends
+    };
+    sorted(a) == sorted(b)
 }
 
 /// Whether `at` names a part `file` has, in the form [`crate::Part::at`] gives.
 fn names_a_part(build: &Build, file: &MachineFile, at: &str) -> bool {
-    let node = |n: &str| n.parse().is_ok_and(|n: u32| n < build.nodes);
     match at.split_once('/') {
         None => at == "system",
         Some(("graphics", slot)) => file.pipe.iter().any(|pipe| pipe.slot == slot),
         Some(("board", slot)) => file.board.iter().any(|board| board.slot == slot),
-        Some(("processor" | "memory", n)) => node(n),
+        Some(("processor" | "memory", n)) => build.board_names().iter().any(|name| name == n),
         Some(_) => false,
     }
 }
 
 /// The problems as one error.
-fn join(problems: Vec<Problem>) -> crate::Error {
-    let messages: Vec<_> = problems.into_iter().map(|p| p.message).collect();
+pub fn join(problems: Vec<Problem>) -> crate::Error {
+    let message = |p: Problem| match p.code.as_str() {
+        // An engine need not say again which module, port or cable it means.
+        "module" | "cable" if p.part != "system" && !p.message.contains(&p.part) => {
+            format!("{}: {}", p.part, p.message)
+        }
+        _ => p.message,
+    };
+    let messages: Vec<_> = problems.into_iter().map(message).collect();
     messages.join("; ").into()
-}
-
-impl Topology {
-    /// The product it is an arrangement of. Every engine names its machine
-    /// types so.
-    pub fn product(&self) -> &str {
-        &self.machine
-    }
-
-    pub fn default_processor(&self) -> Result<&ProcessorOption> {
-        self.processors
-            .iter()
-            .find(|p| p.default)
-            .ok_or_else(|| format!("{} names no default processor", self.name).into())
-    }
-
-    /// The processor called `id` by this engine, by another or by the
-    /// vocabulary: a stored machine may have any of them.
-    pub fn processor(&self, id: &str) -> Option<&ProcessorOption> {
-        let ours = vocabulary::get().processor_id(id, &self.name);
-        let options = || self.processors.iter();
-        options().find(|p| p.id == id).or_else(|| {
-            options().find(|p| vocabulary::get().processor_id(&p.id, &self.name) == ours)
-        })
-    }
-
-    /// The populations it takes with `processor`.
-    pub fn populations_of<'a>(&'a self, processor: &'a ProcessorOption) -> &'a [Vec<u32>] {
-        processor.populations.as_ref().unwrap_or(&self.populations)
-    }
-
-    fn build(&self, processor: &ProcessorOption, population: &[u32]) -> Build {
-        let nodes = population.len() as u32;
-        let fitted = |min: Option<u32>| min.is_none_or(|min| nodes >= min);
-        let mut settings = self.properties.clone();
-        for property in &processor.properties {
-            match settings.iter_mut().find(|s| s.name == property.name) {
-                Some(setting) => *setting = property.clone(),
-                None => settings.push(property.clone()),
-            }
-        }
-        let mut consoles: Vec<_> = self.serial_lines.clone();
-        consoles.retain(|line| line.serial.is_some() && fitted(line.min_nodes));
-        consoles.sort_by_key(|line| line.serial);
-        // QEMU's O2 has never spelled out its default module.
-        let plain = self.plain_id || matches!(self.name.as_str(), "o2" | "o2plus");
-        let spelled = self.processors.len() > 1 && !(processor.default && plain);
-        Build {
-            id: ConfigurationId {
-                arrangement: self.name.clone(),
-                population: population.to_vec(),
-                processor: spelled.then(|| processor.id.clone()),
-            },
-            product: self.product().into(),
-            topology: self.name.clone(),
-            machine: self.machine.clone(),
-            target: self.target.clone(),
-            nodes,
-            cpus: population.iter().sum(),
-            cpus_per_node: population.to_vec(),
-            hostid_source: self.hostid_source.clone(),
-            processor: Processor {
-                id: processor.id.clone(),
-                part: processor.cpu_type.clone(),
-                clock_hz: processor.clock_hz,
-                cache_mib: processor.cache_mib,
-            },
-            selects_processor: !processor.default,
-            memory: processor.memory.clone(),
-            stores: fit(&self.stores, |s| fitted(s.min_nodes)),
-            firmware: self.firmware.clone(),
-            scsi_buses: fit(&self.scsi_buses, |s| fitted(s.min_nodes)),
-            settings,
-            setting_groups: self.property_groups.clone(),
-            consoles,
-            networks: fit(&self.networks, |n| fitted(n.min_nodes)),
-            usb_input: self.usb_input,
-            clock: self.clock.clone(),
-            engine: self.engine.clone(),
-        }
-    }
-}
-
-fn fit<T: Clone>(items: &[T], fitted: impl Fn(&T) -> bool) -> Vec<T> {
-    items.iter().filter(|item| fitted(item)).cloned().collect()
 }
 
 /// The first three bytes of an address an engine generates for a NIC, SGI's
@@ -897,6 +1184,49 @@ fn fit<T: Clone>(items: &[T], fitted: impl Fn(&T) -> bool) -> Vec<T> {
 pub(crate) const SGI_OUI: &str = "08:00:69";
 
 impl Build {
+    /// The same machine where machine.toml lists its modules.
+    fn listing_modules(mut self) -> Self {
+        self.listed = true;
+        for store in &mut self.stores {
+            store.by_place = true;
+        }
+        for line in &mut self.consoles {
+            if let (Some(at), Some(own)) = (&line.at, line.own_name()) {
+                line.chardev = Some(format!("{at}/{own}"));
+            }
+        }
+        let modules = self.modules.iter();
+        self.id.modules = modules.map(|m| format!("{}={}", m.at, m.kind)).collect();
+        self
+    }
+
+    /// What a person calls each node board, in the guest's order.
+    pub fn board_names(&self) -> Vec<String> {
+        let listed = if self.listed { &self.modules[..] } else { &[] };
+        (0..self.nodes as usize)
+            .map(|index| board_name(listed, index))
+            .collect()
+    }
+
+    /// What asks an engine for this machine.
+    pub fn request(&self) -> Request {
+        let listed = self.listed;
+        Request {
+            product: self.product.clone(),
+            population: if listed {
+                vec![]
+            } else {
+                self.cpus_per_node.clone()
+            },
+            processor: Some(self.processor.id.clone()),
+            modules: if listed { self.modules.clone() } else { vec![] },
+            cables: match listed && self.cabled {
+                true => self.cables.clone(),
+                false => vec![],
+            },
+        }
+    }
+
     /// The CPUs on each node as QEMU spells them: `2:1`.
     pub fn population(&self) -> String {
         let counts: Vec<_> = self.cpus_per_node.iter().map(u32::to_string).collect();
@@ -953,13 +1283,47 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn modules_have_locations_of_their_own_that_fit_their_type() {
+        let machines = test_machines();
+        let refused = |places: &[(&str, &str)]| {
+            let module = |&(at, kind): &(&str, &str)| Module {
+                at: at.into(),
+                kind: kind.into(),
+                nodes: vec![],
+                partition: None,
+            };
+            let request = Request {
+                product: "origin3200".into(),
+                modules: places.iter().map(module).collect(),
+                ..Request::default()
+            };
+            join(machines.find(&request).unwrap_err()).to_string()
+        };
+        for at in [
+            "/../../victim/x",
+            "",
+            "001i",
+            "001i00",
+            "001i63",
+            "001I14",
+            "1i14",
+        ] {
+            let error = refused(&[(at, "i-brick")]);
+            assert!(error.contains("is not a location"), "{at}: {error}");
+        }
+        for at in ["001c14", "14"] {
+            let error = refused(&[(at, "i-brick")]);
+            assert!(error.contains("as in 001i07"), "{at}: {error}");
+        }
+        let error = refused(&[("001c04", "c-brick"), ("001c04", "c-brick")]);
+        assert!(error.contains("two modules are at 001c04"), "{error}");
+    }
+
+    #[test]
     fn an_engine_says_what_it_leaves_out_of_a_machine() {
         let mut machines = test_machines();
-        let build = machines
-            .configurations()
-            .into_iter()
-            .find(|build| build.topology == "origin2000-deskside")
-            .unwrap();
+        let find = |b: &&Build| b.product == "origin2000-deskside";
+        let build = machines.builds.iter().find(find).unwrap().clone();
         let mut file = file_of(&build);
         file.identity.as_mut().unwrap().serial = Some("K1".into());
         file.board.push(OptionBoard {
@@ -1014,35 +1378,30 @@ mod tests {
             .to_file()
     }
 
-    fn description(engine: &str, topology: &str, processors: &[&str]) -> Description {
-        let processors: Vec<_> = processors
-            .iter()
-            .enumerate()
-            .map(|(index, id)| {
-                json!({"id": id, "default": index == 0, "cpu-type": "R9", "clock-hz": 9_000_000,
-                       "cache-mib": 1, "memory": {"accepted-mib": [64], "default-mib": 64}})
-            })
-            .collect();
-        let topology = json!({"name": topology, "populations": [[1]], "processors": processors});
-        let machines = json!([{"name": "m", "topologies": [topology]}]);
-        Description::read(
-            engine,
-            json!({"schema": {"major": 4}, "machines": machines}),
-        )
-        .unwrap()
+    fn description(engine: &str, product: &str, processors: &[&str]) -> Description {
+        let option = |(index, id): (usize, &&str)| {
+            json!({"id": id, "default": index == 0, "cpu-type": "R9", "clock-hz": 9_000_000,
+                   "cache-mib": 1, "memory": {"accepted-mib": [64], "default-mib": 64}})
+        };
+        let options: Vec<_> = processors.iter().enumerate().map(option).collect();
+        let configuration =
+            |id: &&str| json!({"machine": product, "population": [1], "processor": id});
+        let configurations: Vec<_> = processors.iter().map(configuration).collect();
+        let machine = json!({"name": product, "processors": options});
+        let reply = json!({"machines": [machine], "configurations": configurations});
+        Description::read(engine, reply).unwrap()
     }
 
     #[test]
     fn a_stored_processor_resolves_whatever_the_engine_calls_it() {
-        let machine = |stored: &str| -> Machine {
-            toml::from_str(&format!(
-                "model = \"m\"\ntopology = \"octane2\"\nprocessor = \"{stored}\"\n\
-                 nodes = 1\ncpus_per_node = 1\nmemory_per_node = \"64MiB\"\n"
-            ))
-            .unwrap()
-        };
         let resolved = |machines: &Description, stored: &str| {
-            machines.build(&machine(stored)).map(|b| b.processor.id)
+            let machine = Machine {
+                product: "octane2".into(),
+                nodes: vec![1],
+                processor: Some(stored.into()),
+                ..Default::default()
+            };
+            machines.build(&machine).map(|b| b.processor.id)
         };
         let (r10000, r12000) = ("r10000-195mhz-1mb", "r12000-360mhz-2mb");
         let new = description("qemu", "octane2", &[r12000]);
@@ -1060,15 +1419,40 @@ mod tests {
     #[test]
     fn what_the_vocabulary_lacks_is_usable_and_shown_by_its_engine_name() {
         let machines = description("qemu", "newbox", &["r9-1mb", "r9-new"]);
-        let builds = machines.configurations();
+        let builds = &machines.builds;
         let labels: Vec<_> = builds.iter().map(crate::listing::build_label).collect();
         assert_eq!(
             labels,
             ["newbox, 1 CPU", "newbox, 1 CPU, R9 9 MHz, 1 MB cache"]
         );
-        for build in &builds {
-            assert_eq!(profiles::default_memory(build), 64);
+        for build in builds {
+            assert_eq!(crate::profiles::default_memory(build), 64);
             assert!(machines.configuration(&build.id).is_some());
+        }
+    }
+    #[test]
+    fn an_engine_that_could_not_be_asked_is_asked_again() {
+        let mut machines = description("qemu", "newbox", &["r9-1mb"]);
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        machines.ask = Some(Ask::new(move |_, request| {
+            *count.lock().unwrap() += 1;
+            let code = match request.population.len() {
+                2 => "engine",
+                _ => "population",
+            };
+            Err(vec![Problem::new(code, "system", "no")])
+        }));
+        for (nodes, times) in [(2, 2), (3, 1)] {
+            *asked.lock().unwrap() = 0;
+            let request = Request {
+                product: "newbox".into(),
+                population: vec![1; nodes],
+                ..Default::default()
+            };
+            machines.find(&request).unwrap_err();
+            machines.find(&request).unwrap_err();
+            assert_eq!(*asked.lock().unwrap(), times);
         }
     }
 }

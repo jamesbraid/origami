@@ -99,13 +99,14 @@ product instead:
 
 ```sh
 origami create my-o200 --product origin200
-origami create my-dual --product origin200 --arrangement origin200-dual --processors 2,2 --memory 512
+origami create my-dual --product origin200 --processors 2,2 --memory 512
+origami create my-big --product origin3800 --nodes 32 --processors 4
 origami create my-fuel --product fuel --graphics v10
 ```
 
-`--arrangement` says how the product is put together, where there is more than
-one way, and `--processors` gives the processors on each node board. What you
-leave out is the usual one for the product. A choice that does not exist is
+`--processors` gives the processors on each node board, or on every one of
+`--nodes` boards, which have the usual number without it. To choose the enclosures and cables too, see
+[Modules](#modules). What you leave out is the usual one for the product. A choice that does not exist is
 refused with the list of those that do, so `--product list` or any other wrong
 name shows the products and what each needs. QEMU makes the machine if it can, and iris if not.
 `--engine` picks one.
@@ -379,7 +380,7 @@ serial line A.
 
 ```sh
 origami create my-indigo --product indigo --prom ip20prom.bin --graphics elan
-origami create my-r3000 --product indigo --arrangement indigo-ip12 --prom ip12prom.bin
+origami create my-r3000 --product indigo --processor r3000a-33-0m --prom ip12prom.bin
 origami create my-magnum --product magnum --prom ntprom.raw
 ```
 
@@ -816,6 +817,44 @@ start until you accept the engine's own in its place, for that run:
 origami run -m my-fuel --stand-in processor/0
 ```
 
+## Modules
+
+An Origin or Onyx is made of modules: bricks in a rack, or enclosures joined by
+cables. A preset or a product with `--processors` gives the machine SGI sold at
+that size. You can also say which modules it has, each at its location, with the
+processors on each of its node boards:
+
+```sh
+origami create my-o3400 --product origin3400 \
+  --module 001c10=c-brick:4 --module 001c04=c-brick:2 \
+  --module 001i14=i-brick --module 001r19=r-brick
+```
+
+A location is what IRIX prints: the rack, a letter for the kind of brick, and
+the height in the rack. An Origin 2000 module has a number instead.
+`,partition=2` after a brick puts it in that partition. The modules are cabled
+the way SGI did unless you give every cable with `--cable`, such as
+`--cable 001c04/link,001r19/2`. QEMU says which module, port or cable is wrong.
+
+`origami config modules -m my-o3400` lists the modules and cables in the words
+the options take. It also changes them while the machine is stopped:
+
+```sh
+origami config modules -m my-o3400 --module 001i11=i-brick
+origami config modules -m my-o3400 --move 001i11=001i17
+origami config modules -m my-o3400 --remove 001i17
+```
+
+`--no-cable` takes out one cable, `--standard-cables` puts back the usual ones.
+Once you change a machine's modules, `machine.toml` lists them, and the files in
+`state/` have each module's location in their names. Each module's flash and NVRAM
+go with it. Those of a module you take out stay in `state/` and are used again when
+it comes back. To swap two modules, move one to a free location first. A change
+that would leave a drive, a graphics pipe or a board in another module is refused.
+
+QEMU sgi-origami 11.1.90-16 and older build only the machines SGI sold, so they
+refuse a change of modules.
+
 ## Upgrading a machine
 
 A machine made by an older release must be upgraded once before other
@@ -829,15 +868,15 @@ The upgrade keeps flash, NVRAM, drives, network settings and the MAC. A
 machine that needs its PROMs to build a new state file downloads them as
 `create` does, or takes local copies with `--prom FILE` and `--io-prom FILE`.
 It also adds the pipe flash file (`SLOT-kona-flash.raw`) that machines made
-before 0.5.1 lack, and says which. It also gives a machine the topology
-name the current QEMU uses, and keeps its state. QEMU now names each node board
-as a topology of its own: a Tezro made by 0.5.1 (`tezro-tower-multi`) is
-`tezro-ip53`, a one-processor one (`tezro-tower-one`) is `tezro-one-processor`,
-`onyx350-compat` is `onyx350-ip53`, and `origin350` and `origin3900` are their
-`-ip53` names. The Origin 3000 clock topologies (`origin3200-r14000-500mhz` and
-the like) are the processor module of `origin3200`, `origin3400` or
-`onyx3000`. A `machine.toml` from before `host.toml` is split into the two, and the
-old file is kept beside them, as `machine.toml.format5` or the number it had. A
+before 0.5.1 lack, and says which. A machine that named a topology, such as
+`tezro-ip53`, names its product and processor instead, and one put together in
+a way SGI did not usually sell, such as an Origin 300 with a PCI expansion
+module, lists its modules. Its files under `state/` are then named by module. An
+Origin 3900 with 12 or more Cx-bricks has some node files renumbered: earlier
+releases counted brick 10 before brick 2. A `machine.toml` from before `host.toml`
+is split into the two, and the old file is kept beside them, as
+`machine.toml.format5` or the number it had. After a renaming, an older release
+cannot use that file. A
 machine that has everything is left unchanged. A machine that
 cannot be upgraded, such as an Onyx 4 host made by 0.5.1, whose IP53 board no
 longer exists, is left untouched with the reason. Create a new machine and attach

@@ -1,6 +1,6 @@
 format = 6
 product = "octane2"
-processors = [1]
+processors = 1
 memory_per_node = "512MiB"
 console = "serial1"
 

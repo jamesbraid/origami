@@ -167,8 +167,7 @@ fn fixture(h: &dyn Harness, name: &str, stores: bool) -> Fixture {
             .prepare_stores(&build, &h.firmware(), &dir.state())
             .expect("prepare_stores");
     }
-    let machines = h.engine().describe().unwrap();
-    let pipes = graphics::select(&machines, &build.topology, build.nodes, &Default::default());
+    let pipes = graphics::select(&build, &Default::default());
     let mut machine = Machine::from_build(&build, None, None, pipes.unwrap(), BTreeMap::new());
     machine.engine = EngineChoice {
         id: h.engine().info().id,
@@ -230,17 +229,17 @@ pub fn catalogue_shape(h: &dyn Harness) {
     }
     let machines = engine.describe().expect("the description loads");
     assert_eq!(machines.engine, info.id);
-    let builds = machines.configurations();
+    let builds = &machines.builds;
     assert!(!builds.is_empty());
     let mut ids = std::collections::HashSet::new();
-    for build in &builds {
+    for build in builds {
         assert!(ids.insert(&build.id), "duplicate build {}", build.id);
         assert!(!build.stores.is_empty(), "{} has no stores", build.id);
     }
     // Asking again gives the same list.
     let again = engine.describe().expect("the description loads again");
-    let again: Vec<_> = again.configurations().into_iter().map(|b| b.id).collect();
-    let first: Vec<_> = builds.into_iter().map(|b| b.id).collect();
+    let again: Vec<_> = again.builds.iter().map(|b| b.id.clone()).collect();
+    let first: Vec<_> = builds.iter().map(|b| b.id.clone()).collect();
     assert_eq!(first, again);
     build(h);
 }
@@ -283,7 +282,7 @@ pub fn stores_and_disks(h: &dyn Harness) {
         .prepare_stores(&build, &h.firmware(), &state)
         .expect("prepare_stores");
     for item in &build.stores {
-        let file = state.join(format!("{}.raw", item.name));
+        let file = state.join(item.file());
         assert_eq!(fs::metadata(&file).unwrap().len(), item.size, "{file:?}");
     }
     // A second call finds the state and fails without touching it.
@@ -291,7 +290,7 @@ pub fn stores_and_disks(h: &dyn Harness) {
         .prepare_stores(&build, &h.firmware(), &state)
         .is_err());
     for item in &build.stores {
-        let file = state.join(format!("{}.raw", item.name));
+        let file = state.join(item.file());
         assert_eq!(fs::metadata(&file).unwrap().len(), item.size);
     }
     // A failure leaves nothing behind.

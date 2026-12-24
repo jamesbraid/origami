@@ -41,7 +41,7 @@ fn machine_set_changes_cpus_memory_and_settings_together_or_not_at_all() {
     assert!(said.contains("memory: 192MiB per node"), "{said}");
     assert!(said.contains("prid=0xe24"), "{said}");
     let file = origami_machine::read_machine(&machine).unwrap();
-    assert_eq!(file.machine.cpus_per_node, 2);
+    assert_eq!(file.machine.cpus_per_node(), 2);
     assert_eq!(file.machine.memory_per_node, "192MiB");
     assert_eq!(file.machine.inputs["prid"], "0xe24");
     origami(root, &["config", "validate", "-m", dir]).unwrap();

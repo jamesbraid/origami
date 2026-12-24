@@ -3,7 +3,9 @@
 
 use crate::ENGINE;
 use origami_engine::Result;
+use origami_machine::describe::{Ask, Problem, Request};
 use origami_machine::graphics::Pipe;
+use origami_machine::modules::{Cable, Module};
 use origami_machine::{vocabulary, Build, Description};
 use serde_json::{json, Value};
 
@@ -16,10 +18,10 @@ pub enum Iris {
     External,
 }
 
-/// One arrangement iris builds.
+/// One product iris builds.
 pub(crate) struct Model {
     product: &'static str,
-    arrangement: &'static str,
+    made_of: MadeOf,
     /// The first is the default.
     processors: &'static [Processor],
     /// The most processors the linked iris fits on a node.
@@ -37,6 +39,18 @@ pub(crate) struct Model {
     pub shares_clock: bool,
     /// The iris table with the keys of this machine alone.
     pub section: Option<&'static str>,
+}
+
+/// What the machine is put together from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MadeOf {
+    /// One box, with nothing to list.
+    Whole,
+    /// One module, of this type and at this location.
+    Module(&'static str, &'static str),
+    /// A C-brick for each node board and an I-brick, which the first is cabled
+    /// to; the second has the V-brick of a V12.
+    Bricks { v_brick: bool },
 }
 
 struct Processor {
@@ -109,7 +123,6 @@ const fn cpu(
 const ONE: &[&[u32]] = &[&[1]];
 const ONE_OR_TWO: &[&[u32]] = &[&[1], &[2]];
 const TWO_NODES: &[&[u32]] = &[&[1], &[2], &[1, 1], &[2, 2]];
-const TWO_OR_FOUR: &[&[u32]] = &[&[4], &[2]];
 const BRICKS: &[&[u32]] = &[&[4, 4], &[2, 2], &[1, 1], &[4], &[2], &[1]];
 /// The V-brick of a V12 needs a C-brick of its own.
 const BRICK_PAIRS: &[&[u32]] = &[&[4, 4], &[2, 2], &[1, 1]];
@@ -225,7 +238,7 @@ const TEZRO_LINES: &[(&str, &str)] = &[
 
 const INDY: Model = Model {
     product: "indy",
-    arrangement: "indy",
+    made_of: MadeOf::Whole,
     processors: GIO_CPUS,
     linked_per_node: 1,
     banks: GIO_BANKS,
@@ -248,7 +261,6 @@ const INDY: Model = Model {
 
 const INDIGO2: Model = Model {
     product: "indigo2",
-    arrangement: "indigo2",
     graphics: Graphics::Slot {
         name: "gio-graphics",
         default: Some(("newport", "xl24")),
@@ -263,7 +275,7 @@ const INDIGO2: Model = Model {
 
 const OCTANE: Model = Model {
     product: "octane",
-    arrangement: "octane",
+    made_of: MadeOf::Whole,
     processors: OCTANE_CPUS,
     linked_per_node: 2,
     banks: OCTANE_BANKS,
@@ -286,7 +298,7 @@ const OCTANE: Model = Model {
 
 const ORIGIN200: Model = Model {
     product: "origin200",
-    arrangement: "origin200",
+    made_of: MadeOf::Module("origin200-module", "0"),
     processors: ORIGIN200_CPUS,
     linked_per_node: 1,
     banks: ORIGIN_BANKS,
@@ -298,8 +310,8 @@ const ORIGIN200: Model = Model {
 };
 
 const ORIGIN2000: Model = Model {
-    product: "origin2000",
-    arrangement: "origin2000-deskside",
+    product: "origin2000-deskside",
+    made_of: MadeOf::Module("origin2000", "1"),
     processors: ORIGIN2000_CPUS,
     section: Some("origin2000"),
     ..ORIGIN200
@@ -307,11 +319,12 @@ const ORIGIN2000: Model = Model {
 
 const TEZRO: Model = Model {
     product: "tezro",
-    arrangement: "tezro-ip53",
+    made_of: MadeOf::Module("tezro", "1"),
     processors: &[
-        cpu("r16000-700mhz-4mb", "r16000_700", TWO_OR_FOUR),
+        cpu("r16000-700mhz-4mb", "r16000_700", &[&[4], &[2], &[1]]),
         cpu("r16000-800mhz-4mb-rev22", "r16000_800", &[&[4]]),
         cpu("r16000-900mhz-8mb", "r16000_900", &[&[4]]),
+        cpu("r16000-1000mhz-16mb", "r16000_1000", &[&[4], &[2]]),
     ],
     linked_per_node: 4,
     banks: TEZRO_BANKS,
@@ -332,8 +345,8 @@ const TEZRO: Model = Model {
 };
 
 const ORIGIN3200: Model = Model {
-    product: "origin3000",
-    arrangement: "origin3200",
+    product: "origin3200",
+    made_of: MadeOf::Bricks { v_brick: false },
     processors: &[cpu("r12000-400mhz-8mb", "r12000_400", BRICKS)],
     linked_per_node: 1,
     banks: BRICK_BANKS,
@@ -350,7 +363,7 @@ pub(crate) const MODELS: &[Model] = &[
     INDY,
     INDIGO2,
     Model {
-        arrangement: "indigo2_ip28",
+        product: "indigo2-ip28",
         processors: &[cpu("r10000-195mhz-1mb", "r10000_195", ONE)],
         banks: Banks {
             sizes: &[8, 16, 32, 64, 128, 256, 512],
@@ -372,7 +385,6 @@ pub(crate) const MODELS: &[Model] = &[
     },
     Model {
         product: "o2",
-        arrangement: "o2",
         processors: &[
             cpu("r5000-180mhz-0mb", "r5000_180", ONE),
             cpu("r10000-250mhz-1mb", "r10000_250", ONE),
@@ -398,7 +410,6 @@ pub(crate) const MODELS: &[Model] = &[
     OCTANE,
     Model {
         product: "octane2",
-        arrangement: "octane2",
         graphics: Graphics::Slot {
             name: "widget-11",
             default: Some(V12),
@@ -411,12 +422,12 @@ pub(crate) const MODELS: &[Model] = &[
     ORIGIN200,
     ORIGIN2000,
     Model {
-        arrangement: "origin2000-rack",
+        product: "origin2000-rack",
         ..ORIGIN2000
     },
     Model {
-        product: "onyx2",
-        arrangement: "onyx2-deskside",
+        product: "onyx2-deskside",
+        made_of: MadeOf::Module("onyx2", "1"),
         graphics: Graphics::Slot {
             name: "io4",
             default: Some(("kona", "ir2")),
@@ -429,7 +440,7 @@ pub(crate) const MODELS: &[Model] = &[
     },
     Model {
         product: "fuel",
-        arrangement: "fuel",
+        made_of: MadeOf::Whole,
         processors: &[cpu("r14000-500mhz-2mb", "r14000_500", ONE)],
         linked_per_node: 1,
         banks: Banks {
@@ -452,19 +463,10 @@ pub(crate) const MODELS: &[Model] = &[
         ..TEZRO
     },
     TEZRO,
-    Model {
-        arrangement: "tezro-one-processor",
-        processors: &[cpu("r16000-700mhz-4mb", "r16000_700", ONE)],
-        ..TEZRO
-    },
-    Model {
-        arrangement: "tezro-ip59",
-        processors: &[cpu("r16000-1000mhz-16mb", "r16000_1000", TWO_OR_FOUR)],
-        ..TEZRO
-    },
     ORIGIN3200,
     Model {
-        arrangement: "onyx3000",
+        product: "onyx3000",
+        made_of: MadeOf::Bricks { v_brick: true },
         processors: &[cpu("r12000-400mhz-8mb", "r12000_400", BRICK_PAIRS)],
         graphics: Graphics::Slot {
             name: "vbrick-v12",
@@ -512,7 +514,7 @@ impl Banks {
 
 /// The model `build` is, and its processor.
 fn parts(build: &Build) -> Result<(&'static Model, &'static Processor)> {
-    let model = MODELS.iter().find(|m| m.arrangement == build.topology);
+    let model = MODELS.iter().find(|m| m.product == build.product);
     model
         .and_then(|m| Some((m, m.processors.iter().find(|p| p.id == build.processor.id)?)))
         .ok_or_else(|| format!("iris does not build {}", build.id).into())
@@ -525,7 +527,7 @@ impl Model {
 
     /// iris's `[machine] profile`.
     pub fn profile(&self) -> &'static str {
-        names().profile(self.arrangement)
+        names().profile(self.product)
     }
 
     /// The name of the line on serial channel `a` or `b`.
@@ -557,38 +559,120 @@ impl Model {
         matches!(self.graphics, Graphics::Slot { bare: true, .. })
     }
 
+    /// The machine type, with the processors it takes.
     fn describe(&self, iris: Iris) -> Value {
-        let linked = iris == Iris::Linked;
-        let built = |population: &&&[u32]| {
-            !linked || population.iter().all(|&cpus| cpus <= self.linked_per_node)
-        };
         let processors = self.processors.iter().enumerate().map(|(index, p)| {
             let part = vocabulary::get().processor(p.id);
             let part = part.unwrap_or_else(|| panic!("the vocabulary has no {}", p.id));
+            let mut counts: Vec<_> = self.populations(p, iris).map(|boards| boards[0]).collect();
+            counts.sort_unstable_by(|a, b| b.cmp(a));
+            counts.dedup();
             json!({
                 "id": p.id,
                 "default": index == 0,
                 "cpu-type": part.family,
                 "clock-hz": u64::from(part.mhz) * 1_000_000,
                 "cache-mib": part.cache_kib.unwrap_or(0) / 1024,
-                "populations": p.populations.iter().filter(built).collect::<Vec<_>>(),
+                "cpus-per-node": counts,
                 "memory": {
                     "accepted-mib": self.memory(p),
                     "default-mib": self.default_mib,
                 },
             })
         });
-        let line = |name: &str, kind: &str, serial: usize| json!({"kind": kind, "node": 0, "chardev": name, "serial": serial});
-        let mut lines: Vec<_> = self
-            .lines
-            .iter()
-            .map(|&(name, kind)| (name, kind))
+        let sizes = self.populations(&self.processors[0], iris);
+        let (modules, most) = match self.made_of {
+            MadeOf::Whole => (vec![], None),
+            MadeOf::Module(kind, _) => (vec![kind], Some(1)),
+            MadeOf::Bricks { v_brick } => {
+                let mut kinds = vec!["c-brick", "i-brick"];
+                kinds.extend(v_brick.then_some("v-brick"));
+                (kinds, Some(3 + u32::from(v_brick)))
+            }
+        };
+        json!({
+            "name": self.product,
+            "sizes": sizes
+                .map(|boards| json!({"smp": boards.iter().sum::<u32>(), "nodes": boards.len()}))
+                .collect::<Vec<_>>(),
+            "processors": processors.collect::<Vec<_>>(),
+            "modules": modules,
+            "max-modules": most,
+            "hostid-source": "address",
+        })
+    }
+
+    /// The sizes `iris` has the machine in with `processor`.
+    fn populations(
+        &self,
+        processor: &Processor,
+        iris: Iris,
+    ) -> impl Iterator<Item = &'static &'static [u32]> {
+        let most = match iris {
+            Iris::Linked => self.linked_per_node,
+            Iris::External => u32::MAX,
+        };
+        let sizes = processor.populations.iter();
+        sizes.filter(move |boards| boards.iter().all(|&cpus| cpus <= most))
+    }
+
+    /// The modules and cables of the machine with `population` as it comes. The
+    /// locations are QEMU's, as iris has none.
+    fn standard(&self, population: &[u32]) -> (Vec<Module>, Vec<Cable>) {
+        let module = |at: &str, kind: &str, nodes: &[u32]| Module {
+            at: at.into(),
+            kind: kind.into(),
+            nodes: nodes.to_vec(),
+            partition: None,
+        };
+        let v_brick = match self.made_of {
+            MadeOf::Whole => return (vec![], vec![]),
+            MadeOf::Module(kind, at) => return (vec![module(at, kind, population)], vec![]),
+            MadeOf::Bricks { v_brick } => v_brick,
+        };
+        let cable = |a: &str, b: &str| Cable {
+            ends: [a.into(), b.into()],
+        };
+        let c_bricks = ["001c04", "001c07"].into_iter().zip(population);
+        let mut modules: Vec<_> = c_bricks
+            .map(|(at, cpus)| module(at, "c-brick", &[*cpus]))
             .collect();
+        let mut cables = vec![cable("001c04/xio", "001i14/a")];
+        if population.len() > 1 {
+            cables.insert(0, cable("001c04/link", "001c07/link"));
+        }
+        modules.push(module("001i14", "i-brick", &[]));
+        if v_brick {
+            modules.push(module("001x10", "v-brick", &[]));
+            cables.push(cable("001c07/xio", "001x10/a"));
+        }
+        (modules, cables)
+    }
+
+    /// The machine with `population`, whole, of `modules` and `cables`.
+    fn configuration(
+        &self,
+        iris: Iris,
+        processor: &Processor,
+        population: &[u32],
+        (modules, cables): (Vec<Module>, Vec<Cable>),
+    ) -> Value {
+        // The I-brick has the machine's own I/O, and its console is on the
+        // system controller of the C-brick it is cabled to.
+        let of_kind = |kind: &str| modules.iter().find(|m| m.kind == kind).map(|m| &m.at);
+        let (c_brick, i_brick) = match self.made_of {
+            MadeOf::Bricks { .. } => (first_c_brick(&modules, &cables), of_kind("i-brick")),
+            _ => (None, None),
+        };
+        let mut lines = self.lines.to_vec();
         if self.console == Console::L1 {
             lines.insert(0, ("l1", "console"));
         }
         lines.sort_by_key(|(_, kind)| *kind != "console");
-        let lines = lines.iter().enumerate();
+        let lines = lines.iter().enumerate().map(|(serial, (name, kind))| {
+            let at = if *name == "l1" { c_brick } else { i_brick };
+            json!({"kind": kind, "node": 0, "chardev": name, "serial": serial, "at": at})
+        });
         let buses: Vec<_> = match self.scsi {
             Scsi::Parallel(buses) => buses
                 .iter()
@@ -599,23 +683,95 @@ impl Model {
                 vec![json!({"bus": "scsi.0", "type": "fc-loop", "targets": targets})]
             }
         };
-        let stores = self.stores.iter();
+        let stores = self.stores.iter().map(|(name, size, initial)| {
+            json!({"name": name, "size": size, "initial": initial, "at": i_brick})
+        });
         let (network, interface) = self.network;
         json!({
-            "name": self.arrangement,
-            "plain-id": true,
-            "populations": self.processors[0].populations.iter().filter(built).collect::<Vec<_>>(),
-            "processors": processors.collect::<Vec<_>>(),
-            "graphics": self.slot(linked),
-            "stores": stores
-                .map(|(name, size, initial)| json!({"name": name, "size": size, "initial": initial}))
-                .collect::<Vec<_>>(),
-            "hostid-source": "address",
+            "machine": self.product,
+            "population": population,
+            "processor": processor.id,
+            "graphics": self.slot(iris == Iris::Linked),
+            "stores": stores.collect::<Vec<_>>(),
             "scsi-buses": buses,
-            "serial-lines": lines.map(|(i, (name, kind))| line(name, kind, i)).collect::<Vec<_>>(),
+            "serial-lines": lines.collect::<Vec<_>>(),
             "networks": [{"kind": network, "interface": interface, "default": true, "mac": {"derived": true}}],
             "engine": {ENGINE: {"display": self.shows_a_picture()}},
+            "modules": modules,
+            "cables": cables,
         })
+    }
+
+    /// The machine `request` lists the modules of. It has to be one of iris's
+    /// own, which has its bricks wherever in the rack the request puts them.
+    fn listed(&self, iris: Iris, request: &Request) -> std::result::Result<Value, Vec<Problem>> {
+        let refuse =
+            |code, part: &str, message: String| Err(vec![Problem::new(code, part, message)]);
+        let modules = &request.modules;
+        let kinds = match self.made_of {
+            MadeOf::Bricks { v_brick: false } => "one or two C-bricks and an I-brick",
+            MadeOf::Bricks { v_brick: true } => "two C-bricks, an I-brick and a V-brick",
+            MadeOf::Module(..) => "one module",
+            MadeOf::Whole => {
+                let error = format!(
+                    "iris's {} is one box, with no modules to list",
+                    self.product
+                );
+                return refuse("module", &modules[0].at, error);
+            }
+        };
+        let boards = modules.iter().flat_map(|module| &module.nodes);
+        let population: Vec<_> = boards.copied().collect();
+        let id = request
+            .processor
+            .as_deref()
+            .unwrap_or(self.processors[0].id);
+        let Some(processor) = self.processors.iter().find(|p| p.id == id) else {
+            return refuse("processor", "processor", format!("iris has no {id} in it"));
+        };
+        let (usual, usual_cables) = self.standard(&population);
+        let mut spare: Vec<_> = usual.iter().collect();
+        for module in modules {
+            let like = |m: &&Module| m.kind == module.kind && m.nodes.len() == module.nodes.len();
+            match spare.iter().position(like) {
+                Some(index) => drop(spare.remove(index)),
+                None => {
+                    let error = format!("iris makes this {} from {kinds} alone", self.product);
+                    return refuse("module", &module.at, error);
+                }
+            }
+        }
+        let sizes = self.populations(processor, iris);
+        if !spare.is_empty() || !sizes.into_iter().any(|size| *size == population) {
+            let error = format!(
+                "iris makes {} from {kinds} alone, with the same",
+                self.product
+            );
+            return refuse(
+                "module",
+                "system",
+                format!("{error} processors on each node board"),
+            );
+        }
+        let cables = match request.cables.is_empty() {
+            true => recable(&usual, &usual_cables, modules),
+            false => request.cables.clone(),
+        };
+        let joins = |modules: &[Module], cables: &[Cable]| {
+            let mut joins: Vec<_> = cables.iter().map(|cable| joined(modules, cable)).collect();
+            joins.sort();
+            joins
+        };
+        let mut ends: Vec<_> = cables.iter().flat_map(|cable| &cable.ends).collect();
+        let used = ends.len();
+        ends.sort();
+        ends.dedup();
+        if ends.len() != used || joins(modules, &cables) != joins(&usual, &usual_cables) {
+            let error = format!("iris runs {} with its standard cabling alone", self.product);
+            return refuse("cable", "system", error);
+        }
+        let made_of = (modules.clone(), cables);
+        Ok(self.configuration(iris, processor, &population, made_of))
     }
 
     fn memory(&self, processor: &Processor) -> Vec<u32> {
@@ -690,6 +846,51 @@ impl Model {
     }
 }
 
+/// The C-brick the I-brick of a machine is cabled to.
+fn first_c_brick<'a>(modules: &'a [Module], cables: &[Cable]) -> Option<&'a String> {
+    let kind = |end: &str, kind: &str| {
+        let at = end.split_once('/').map_or(end, |(at, _)| at);
+        modules.iter().find(|m| m.at == at && m.kind == kind)
+    };
+    cables
+        .iter()
+        .find_map(|Cable { ends: [a, b] }| {
+            kind(a, "i-brick")
+                .and(kind(b, "c-brick"))
+                .or_else(|| kind(b, "i-brick").and(kind(a, "c-brick")))
+        })
+        .map(|module| &module.at)
+}
+
+/// The two kinds of port `cable` joins, in either order: `c-brick/link`.
+fn joined(modules: &[Module], cable: &Cable) -> [String; 2] {
+    let mut ends = cable.ends.clone().map(|end| {
+        let (at, port) = end.split_once('/').unwrap_or((&end, ""));
+        let module = modules.iter().find(|m| m.at == at);
+        format!("{}/{port}", module.map_or(at, |m| &m.kind))
+    });
+    ends.sort();
+    ends
+}
+
+/// `cables`, which join the `usual` modules, between the same ones of `modules`.
+fn recable(usual: &[Module], cables: &[Cable], modules: &[Module]) -> Vec<Cable> {
+    let moved = |end: &String| {
+        let (at, port) = end.split_once('/')?;
+        let from = usual.iter().find(|m| m.at == at)?;
+        let place = usual
+            .iter()
+            .filter(|m| m.kind == from.kind)
+            .position(|m| m.at == at)?;
+        let to = modules.iter().filter(|m| m.kind == from.kind).nth(place)?;
+        Some(format!("{}/{port}", to.at))
+    };
+    let cables = cables.iter().map(|cable| cable.ends.each_ref().map(moved));
+    cables
+        .filter_map(|[a, b]| Some(Cable { ends: [a?, b?] }))
+        .collect()
+}
+
 /// The choices of an InfiniteReality pipe, by QEMU's names. iris presents a
 /// DG5-8 display board with every one.
 fn settings(product: &str) -> Vec<Value> {
@@ -746,22 +947,47 @@ pub(crate) fn cpu_word(build: &Build) -> Result<&'static str> {
 
 /// What `iris` can build.
 pub fn description(iris: Iris) -> Description {
-    let machines = MODELS.iter().map(|model| {
-        let first = MODELS.iter().find(|m| m.product == model.product);
-        json!({
-            "name": model.product,
-            "default-topology": first.map(|m| m.arrangement),
-            "topologies": [model.describe(iris)],
+    let machines = MODELS.iter().map(|model| model.describe(iris));
+    let configurations = MODELS.iter().flat_map(|model| {
+        let processors = model.processors.iter();
+        processors.flat_map(move |processor| {
+            let sizes = model.populations(processor, iris);
+            sizes.map(move |boards| {
+                model.configuration(iris, processor, boards, model.standard(boards))
+            })
         })
     });
-    Description::read(
+    let module =
+        |name: &str, description: &str, letter: Option<&str>, nodes: u32, ports: &[&str]| {
+            json!({
+                "name": name, "description": description, "letter": letter, "nodes": nodes,
+                "processors": [], "ports": ports,
+            })
+        };
+    let mut description = Description::read(
         ENGINE,
         json!({
-            "schema": {"major": 4, "minor": 0},
             "machines": machines.collect::<Vec<_>>(),
+            "configurations": configurations.collect::<Vec<_>>(),
+            "modules": [
+                module("origin200-module", "Origin 200 module", None, 1, &[]),
+                module("tezro", "Tezro", None, 1, &[]),
+                module("origin2000", "Origin 2000 module", None, 2, &[]),
+                module("onyx2", "Onyx2 module", None, 2, &[]),
+                module("c-brick", "C-brick", Some("c"), 1, &["link", "xio"]),
+                module("i-brick", "I-brick", Some("i"), 0, &["a", "b"]),
+                module("v-brick", "V-brick", Some("x"), 0, &["a", "b"]),
+            ],
         }),
     )
-    .expect("the iris description is well formed")
+    .expect("the iris description is well formed");
+    description.ask = Some(Ask::for_modules(move |machine, request| {
+        let model = MODELS.iter().find(|m| m.product == machine.name);
+        model
+            .expect("iris lists its own machines")
+            .listed(iris, request)
+    }));
+    description
 }
 
 #[cfg(test)]
@@ -791,14 +1017,14 @@ mod tests {
         // Equal pairs, and exactly two banks in a Fuel.
         assert_eq!(fill("fuel.1", 512), Some(vec![256, 256]));
         assert_eq!(fill("fuel.1", 256), None);
-        assert_eq!(fill("tezro-ip53.4", 4096), Some(vec![1024; 4]));
+        assert_eq!(fill("tezro.4", 4096), Some(vec![1024; 4]));
         assert_eq!(fill("origin3200.4-4", 1536), Some(vec![512, 512, 256, 256]));
     }
 
     #[test]
     fn every_machine_takes_the_memory_it_offers_and_its_default() {
         for iris in [Iris::Linked, Iris::External] {
-            for build in description(iris).configurations() {
+            for build in description(iris).builds {
                 let memory = &build.memory;
                 assert!(memory.accepted.contains(&memory.default), "{}", build.id);
                 for &mib in &memory.accepted {
@@ -812,14 +1038,14 @@ mod tests {
     #[test]
     fn the_linked_iris_builds_part_of_what_the_current_one_does() {
         let ids = |iris| -> BTreeSet<String> {
-            let machines = description(iris).configurations();
-            machines.iter().map(|build| build.id.to_string()).collect()
+            let builds = description(iris).builds;
+            builds.iter().map(|build| build.id.to_string()).collect()
         };
         let (linked, external) = (ids(Iris::Linked), ids(Iris::External));
         assert!(linked.is_subset(&external));
         for (id, in_linked) in [
             ("octane2.2", true),
-            ("tezro-ip53.4", true),
+            ("tezro.4", true),
             ("origin2000-deskside.1-1", true),
             ("origin200.2", false),
             ("onyx2-deskside.2-2", false),
@@ -830,14 +1056,8 @@ mod tests {
             assert_eq!(linked.contains(id), in_linked, "{id}");
         }
         let elan = |iris| {
-            let machines = description(iris);
-            let slot = &machines
-                .topology("indigo2")
-                .unwrap()
-                .graphics
-                .as_ref()
-                .unwrap()
-                .slots[0];
+            let build = build(iris, "indigo2.1").unwrap();
+            let slot = &build.graphics.as_ref().unwrap().slots[0];
             slot.offer("elan").is_some()
         };
         assert!(elan(Iris::External) && !elan(Iris::Linked));
@@ -848,21 +1068,18 @@ mod tests {
         let machines = description(Iris::External);
         for machine in &names().machines {
             assert!(
-                machines.topology(&machine.arrangement).is_some(),
+                machines.machine(&machine.product).is_some(),
                 "{}",
-                machine.arrangement
+                machine.product
             );
         }
         for processor in &names().processors {
-            for arrangement in &processor.arrangements {
-                let topology = machines.topology(arrangement).unwrap();
-                assert!(topology.processors.iter().any(|p| p.id == processor.id));
+            for product in &processor.products {
+                let machine = machines.machine(product).unwrap();
+                assert!(machine.processors.iter().any(|p| p.id == processor.id));
             }
         }
-        let slots = machines
-            .topologies
-            .iter()
-            .filter_map(|t| t.graphics.as_ref());
+        let slots = machines.builds.iter().filter_map(|b| b.graphics.as_ref());
         let offered: BTreeSet<_> = slots
             .flat_map(|g| &g.slots[0].families)
             .flat_map(|f| {
@@ -894,21 +1111,33 @@ mod tests {
         let reply = include_str!("../../../tests/fixtures/describe-mips64.json");
         let qemu = Description::read("qemu", serde_json::from_str(reply).unwrap()).unwrap();
         let mut compared = 0;
-        for ours in description(Iris::External).topologies {
-            let Some(theirs) = qemu.topology(&ours.name) else {
+        for product in description(Iris::External).machines {
+            let machines = description(Iris::External);
+            let first = |builds: Vec<Build>| builds.into_iter().find(|b| b.product == product.name);
+            let ours = first(machines.builds).unwrap();
+            let Some(theirs) = first(qemu.builds.clone()) else {
                 continue;
             };
             compared += 1;
-            assert_eq!(ours.product(), theirs.product());
+            let product = &product.name;
             for store in &ours.stores {
-                let same = |s: &&origami_machine::describe::Store| s.name == store.name;
-                let theirs = theirs.stores.iter().find(same).expect(&store.name);
-                assert_eq!(theirs.size, store.size, "{} {}", ours.name, store.name);
+                let theirs = theirs.stores.iter().find(|s| s.name == store.name);
+                let theirs = theirs.expect(&store.name);
+                assert_eq!(
+                    (theirs.size, theirs.file()),
+                    (store.size, store.file()),
+                    "{product}"
+                );
+                assert_eq!(theirs.listed_file(), store.listed_file(), "{product}");
             }
-            for line in &ours.serial_lines {
-                let same = |l: &&origami_machine::describe::SerialLine| l.chardev == line.chardev;
-                let theirs = theirs.serial_lines.iter().find(same).expect(&ours.name);
-                assert_eq!(theirs.kind, line.kind, "{} {:?}", ours.name, line.chardev);
+            for line in &ours.consoles {
+                let theirs = theirs.consoles.iter().find(|l| l.chardev == line.chardev);
+                let theirs = theirs.expect(product);
+                assert_eq!(
+                    (&theirs.kind, &theirs.at),
+                    (&line.kind, &line.at),
+                    "{product}"
+                );
             }
             for (ours, theirs) in ours.scsi_buses.iter().zip(&theirs.scsi_buses) {
                 assert_eq!(
@@ -917,12 +1146,11 @@ mod tests {
                 );
             }
             let clock = |s: &origami_machine::describe::Store| s.name.ends_with("-clock");
-            let model = MODELS.iter().find(|m| m.arrangement == ours.name).unwrap();
+            let model = Model::of(&ours).unwrap();
             assert_eq!(
                 model.shares_clock,
                 theirs.stores.iter().any(clock),
-                "{}",
-                ours.name
+                "{product}"
             );
             assert_eq!(ours.networks[0].kind, theirs.networks[0].kind);
             assert_eq!(ours.networks[0].interface, theirs.networks[0].interface);
@@ -930,12 +1158,18 @@ mod tests {
                 let slots = &theirs.graphics.as_ref().unwrap().slots;
                 assert!(
                     slots.iter().any(|s| s.name == graphics.slots[0].name),
-                    "{}",
-                    ours.name
+                    "{product}"
+                );
+            }
+            // Where both have the size, it is of the same modules, as they come.
+            if theirs.cpus_per_node == ours.cpus_per_node && !ours.modules.is_empty() {
+                assert_eq!(
+                    (&theirs.modules, &theirs.cables),
+                    (&ours.modules, &ours.cables)
                 );
             }
         }
-        assert_eq!(compared, 13);
+        assert_eq!(compared, 11);
     }
 
     #[test]
@@ -973,7 +1207,7 @@ mod tests {
     #[test]
     fn the_indy_and_indigo2_install_nothing_after_6_5_22() {
         use origami_machine::install::releases_for;
-        for build in description(Iris::Linked).configurations() {
+        for build in description(Iris::Linked).builds {
             let names: Vec<_> = releases_for(&build).iter().map(|r| r.name).collect();
             match build.product.as_str() {
                 "indy" | "indigo2" => assert_eq!(names, ["6.5.22", "6.2", "5.3"], "{}", build.id),
@@ -996,6 +1230,58 @@ mod tests {
         assert_eq!(
             label("indy.1.r5000-180mhz-0mb"),
             "Indy, 1 CPU, R5000 180 MHz"
+        );
+    }
+
+    /// One listed for QEMU has its bricks and files by location, which iris has to follow.
+    #[test]
+    fn a_listed_machine_runs_where_its_bricks_make_one_of_iriss_own() {
+        let machines = description(Iris::External);
+        let file = |modules: &str| {
+            let text = format!(
+                "format = 6\nproduct = \"origin3200\"\n\
+                 memory_per_node = \"1024MiB\"\n{modules}"
+            );
+            origami_machine::MachineFile::parse(&text).unwrap().machine
+        };
+        let brick = |at: &str, kind: &str, nodes: &str| {
+            format!("[[module]]\nat = \"{at}\"\ntype = \"{kind}\"\n{nodes}\n")
+        };
+        // A size iris always has is named by location too where it is listed.
+        let one = brick("001c04", "c-brick", "nodes = [2]") + &brick("001i14", "i-brick", "");
+        let build = machines.build(&file(&one)).unwrap();
+        assert_eq!(build.stores[0].file(), "001i14-nvram0.raw");
+        let cable = |a: &str, b: &str| format!("[[cable]]\nends = [\"{a}\", \"{b}\"]\n");
+        let bricks = brick("002i20", "i-brick", "")
+            + &brick("002c13", "c-brick", "nodes = [2]")
+            + &brick("002c10", "c-brick", "nodes = [2]");
+        let build = machines.build(&file(&bricks)).unwrap();
+        assert_eq!(build.cpus_per_node, [2, 2]);
+        assert_eq!(build.stores[0].file(), "002i20-nvram0.raw");
+        assert_eq!(build.consoles[0].chardev.as_deref(), Some("002c13/l1"));
+        // The console is on the C-brick the I-brick is cabled to.
+        let cabled = cable("002c10/link", "002c13/link") + &cable("002i20/a", "002c10/xio");
+        let build = machines.build(&file(&(bricks.clone() + &cabled))).unwrap();
+        assert_eq!(build.consoles[0].chardev.as_deref(), Some("002c10/l1"));
+
+        let error = |modules: &str| machines.build(&file(modules)).unwrap_err().to_string();
+        let router = bricks.clone() + &brick("002r16", "r-brick", "");
+        assert!(
+            error(&router).contains("C-bricks and an I-brick"),
+            "{}",
+            error(&router)
+        );
+        let loose = bricks.clone() + &cable("002c10/link", "002c13/link");
+        assert!(
+            error(&loose).contains("standard cabling"),
+            "{}",
+            error(&loose)
+        );
+        let uneven = bricks.replacen("[2]", "[4]", 1);
+        assert!(
+            error(&uneven).contains("the same processors"),
+            "{}",
+            error(&uneven)
         );
     }
 }

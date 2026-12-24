@@ -420,7 +420,7 @@ fn build_machine_dialog(
             cpus.set_selected(
                 l.cpus
                     .iter()
-                    .position(|&c| c == f.machine.cpus_per_node)
+                    .position(|&c| c == f.machine.cpus_per_node())
                     .unwrap_or(0) as u32,
             );
             let start = cpus.selected();
@@ -487,11 +487,9 @@ fn build_machine_dialog(
                 });
             }
             g.add(&mem);
-            if f.machine.nodes > 1 {
-                g.add(&value_row(
-                    UiString::Nodes.text(),
-                    &f.machine.nodes.to_string(),
-                ));
+            let nodes = f.machine.boards().count();
+            if nodes > 1 {
+                g.add(&value_row(UiString::Nodes.text(), &nodes.to_string()));
             }
             hw.add(&g);
             dialog.add(&hw);
@@ -1776,7 +1774,7 @@ fn new_machine_dialog(
         move |combo: &adw::ComboRow| {
             let o = offerings.borrow().get(combo.selected() as usize).cloned();
             let o = o.as_ref();
-            let id = o.and_then(|o| crate::art::of(&o.product, Some(&o.topology)));
+            let id = o.and_then(|o| crate::art::of(&o.product));
             let card = id.and_then(|id| crate::art::framed(id, "card"));
             if let Some(old) = preview.first_child() {
                 preview.remove(&old);
@@ -2531,8 +2529,7 @@ mod engine_tests {
             label: id.into(),
             engine: engine.into(),
             product: String::new(),
-            topology: String::new(),
-            topology_name: String::new(),
+            product_label: String::new(),
             has_display: false,
             runs_irix: true,
             nodes: 1,

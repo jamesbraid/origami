@@ -4,9 +4,9 @@ use origami_core::{create_product, engine_options, put_on_engine};
 use origami_core::{EngineOption, MachineSpec, ProductRequest};
 use origami_engine::fake::FakeEngine;
 use origami_engine::{Description, Engine, EngineStores};
-use origami_machine::describe::{Firmware, Topology};
+use origami_machine::describe::Firmware;
 use origami_machine::settings::PropertyUse;
-use origami_machine::{read_machine, write_machine, Drive, MachineFile, MachineInit, Part};
+use origami_machine::{read_machine, write_machine, Build, Drive, MachineFile, MachineInit, Part};
 use std::fs;
 use std::path::PathBuf;
 
@@ -30,7 +30,7 @@ fn fixture(change: impl FnOnce(&mut Description)) -> Fixture {
         io_prom: None,
     };
     let machines = fake.describe().unwrap();
-    let build = &machines.configurations()[0];
+    let build = &machines.builds[0];
     origami_machine::create_configured(&dir, build, &init, None, None, vec![], Default::default())
         .unwrap();
     Fixture {
@@ -43,7 +43,7 @@ fn fixture(change: impl FnOnce(&mut Description)) -> Fixture {
 
 /// Give the other engine's machine a store the fake's lacks.
 fn extra_store(machines: &mut Description) {
-    let stores = &mut machines.topologies[0].stores;
+    let stores = &mut machines.builds[0].stores;
     let mut extra = stores[0].clone();
     extra.name = "extra0".into();
     stores.push(extra);
@@ -124,7 +124,7 @@ fn a_switch_adds_the_missing_stores_and_undoes_itself_unless_kept() {
 
 #[test]
 fn a_store_the_machine_lost_or_of_another_size_stops_a_switch() {
-    let f = fixture(|machines| machines.topologies[0].stores[1].size = 8192);
+    let f = fixture(|machines| machines.builds[0].stores[1].size = 8192);
     let (part, message) = f.problem();
     assert_eq!(part, "store/flash0");
     assert!(
@@ -274,10 +274,10 @@ fn a_fold_refuses_writes_to_another_image() {
 
 #[test]
 fn a_refusal_names_an_engine_that_can_run_the_machine() {
-    let f = fixture(|machines| machines.topologies.retain(|t| t.name != "fake"));
+    let f = fixture(|machines| machines.machines.retain(|m| m.name != "fake"));
     let error = f.refused(Some("other"), &[]);
     assert!(
-        error.starts_with("other cannot run it: other has no topology 'fake'"),
+        error.starts_with("other cannot run it: other has no fake"),
         "{error}"
     );
     assert!(error.ends_with("\nfake can run it"), "{error}");
@@ -304,13 +304,24 @@ fn a_machine_whose_engine_is_missing_stays_where_it_is() {
     assert_eq!((chosen.engine, f.current().as_str()), (0, "fake"));
 }
 
+/// Take the processor `id` too, which `selects` says is not the default.
+fn take_processor(machines: &mut Description, id: &str, selects: bool) {
+    let processors = &mut machines.machines[0].processors;
+    let mut own = processors[0].clone();
+    own.id = id.into();
+    own.default = !selects;
+    processors[0].default = selects;
+    processors.push(own);
+    let mut build = machines.builds[0].clone();
+    build.processor.id = id.into();
+    build.selects_processor = selects;
+    machines.builds[0].selects_processor = !selects;
+    machines.builds.push(build);
+}
+
 /// Fit another processor by default, and still take the fake's.
 fn another_default_processor(machines: &mut Description) {
-    let processors = &mut machines.topologies[0].processors;
-    let mut own = processors[0].clone();
-    own.id = "other-cpu".into();
-    processors[0].default = false;
-    processors.insert(0, own);
+    take_processor(machines, "other-cpu", false);
 }
 
 #[test]
@@ -328,7 +339,10 @@ fn a_switch_keeps_the_processor_the_machine_had() {
 
     let f = fixture(|machines| {
         another_default_processor(machines);
-        machines.topologies[0].processors.truncate(1);
+        machines.machines[0].processors.remove(0);
+        machines
+            .builds
+            .retain(|build| build.processor.id == "other-cpu");
     });
     f.edit(|file| file.machine.processor = None);
     let (part, message) = f.problem();
@@ -336,13 +350,12 @@ fn a_switch_keeps_the_processor_the_machine_had() {
     assert!(message.contains("fake-cpu"), "{message}");
 
     // One they both have is named.
-    let mut f = fixture(|machines| machines.topologies[0].processors[0].id = "shared-cpu".into());
+    let mut f = fixture(|machines| {
+        machines.machines[0].processors[0].id = "shared-cpu".into();
+        machines.builds[0].processor.id = "shared-cpu".into();
+    });
     f.fake = FakeEngine::second("fake", |machines| {
-        let processors = &mut machines.topologies[0].processors;
-        let mut shared = processors[0].clone();
-        shared.id = "shared-cpu".into();
-        shared.default = false;
-        processors.push(shared);
+        take_processor(machines, "shared-cpu", true);
     });
     let message = f.problem().1;
     assert!(message.contains("both have shared-cpu"), "{message}");
@@ -360,7 +373,7 @@ fn a_setting_only_one_engine_takes_stays_with_that_engine() {
     f.fake = FakeEngine::second("fake", |machines| {
         let kind = serde_json::json!({"name": "password-clear-input", "kind": "text"});
         machines.properties = vec![serde_json::from_value(kind).unwrap()];
-        machines.topologies[0].properties.push(jumper());
+        machines.builds[0].settings.push(jumper());
     });
     let inputs = || read_machine(&f.dir).unwrap().machine.inputs;
     f.edit(|file| {
@@ -439,29 +452,22 @@ fn a_recorded_part_needs_a_stand_in_and_a_serial_does_not() {
 #[test]
 fn a_new_machine_goes_to_the_first_engine_that_can_build_it() {
     let f = fixture(|machines| {
-        let topology = &mut machines.topologies[0];
-        topology.populations = vec![vec![2]];
-        topology.processors[0].populations = None;
+        machines.builds[0].cpus_per_node = vec![2];
     });
-    let fake = f.fake.describe().unwrap();
-    let topology = &fake.topologies[0];
     let create = |name: &str, processors| {
         let mut spec = MachineSpec::new(f.root.path().join(name), "");
         spec.firmware.boot_prom = Some(f.root.path().join("prom.bin"));
         let request = ProductRequest {
-            product: topology.product().into(),
-            arrangement: Some(topology.name.clone()),
+            product: "fake".into(),
             processors,
+            ..Default::default()
         };
         create_product(&f.engines(), &spec, &request)?;
         origami_machine::read_machine(&spec.dir)
     };
     assert_eq!(create("one", None).unwrap().engine.id, "fake");
     let two = create("two", Some(vec![2])).unwrap();
-    assert_eq!(
-        (&*two.engine.id, two.machine.population),
-        ("other", vec![2])
-    );
+    assert_eq!((&*two.engine.id, two.machine.nodes), ("other", vec![2]));
     let error = create("three", Some(vec![3])).unwrap_err().to_string();
     assert!(
         error.contains("fake cannot build it") && error.contains("\nother cannot build it"),
@@ -481,17 +487,16 @@ fn required(name: &str) -> PropertyUse {
 #[test]
 fn an_unknown_product_lists_what_each_known_one_needs() {
     let f = fixture(|machines| {
-        let mut change = |name: &str, change: fn(&mut Topology)| {
-            let topology = machines.topologies.iter_mut().find(|t| t.name == name);
-            change(topology.unwrap());
+        let mut change = |name: &str, change: fn(&mut Build)| {
+            let build = machines.builds.iter_mut().find(|b| b.product == name);
+            change(build.unwrap());
         };
         change("fake", |t| {
             t.firmware.push(rare_prom());
-            t.properties.push(required("rom-code"));
+            t.settings.push(required("rom-code"));
         });
         change("origin200", |t| {
-            let properties = &mut t.processors[0].properties;
-            properties.push(required("l1-type-code"));
+            t.settings.push(required("l1-type-code"));
         });
     });
     let request = ProductRequest {

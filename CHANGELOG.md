@@ -10,8 +10,12 @@ New:
   and NVRAM. `origami info` says why an engine cannot run it. On Linux the choice
   is also in the machine's settings, under General.
 - **Create a machine by its product.** `origami create DIR --product origin200`
-  takes the arrangement, processors, memory and graphics you name, where a
-  preset fixed them. A wrong choice lists the right ones.
+  takes the processors, memory and graphics you name, where a preset fixed
+  them. A wrong choice lists the right ones.
+- **Build an Origin or Onyx from its modules.** `origami create --product origin3400
+  --module 001c10=c-brick:4 ...` takes the bricks, node boards and cables, and
+  `origami config modules` changes those of a stopped machine. This needs a newer
+  QEMU than sgi-origami 11.1.90-16.
 - `origami info` says whether SGI sold the machine as it is.
 - **The Indigo and the MIPS Magnum.** `origami create DIR --product indigo --prom
   FILE` makes an R4000 or R3000 Indigo, and `--product magnum` a Magnum for
@@ -31,6 +35,12 @@ Changed:
   machines still open, and are split at the first change or by
   `origami config upgrade`, which keeps the old file. An older Origami cannot
   read the new files.
+- A machine that is not its product's usual arrangement, such as an Origin 200 with
+  GIGAchannel, lists its modules, and names its serial lines and the files in
+  `state/` by them: `0/ioc3_b`. An upgrade renames both.
+- The node boards of an Origin 3900 with 12 or more Cx-bricks are numbered in brick
+  order. sgi-origami 11.1.90-16 and older count brick 10 before brick 2. An upgrade
+  renames the flash files and `l1_nodeN` lines so that each brick keeps its own.
 - `[qemu] extra-args` moves to `[engines.qemu] extra-args` in `host.toml`, and
   each engine's options in `[engine.private]` move to `[engines.ID]` there.
 

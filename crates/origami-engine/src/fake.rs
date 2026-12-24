@@ -138,16 +138,22 @@ impl FakeEngine {
 /// One head on one or two nodes, two heads, none, and one 1280x1024 head
 /// so a front end can lay out a workstation-sized picture.
 fn machines() -> Description {
-    let topology = |name: &str, heads: u32| {
+    let machine = |name: &str, processor: &str| {
         json!({
             "name": name,
-            "populations": [[1]],
             "hostid-source": "text",
             "processors": [{
-                "id": "fake-cpu", "default": true, "cpu-type": "FAKE1", "clock-hz": 100_000_000,
-                "cache-mib": 1,
+                "id": processor, "default": true, "cpu-type": "FAKE1", "clock-hz": 100_000_000,
+                "cache-mib": 1, "cpus-per-node": [1],
                 "memory": {"accepted-mib": [64, 128, 256], "default-mib": 128},
             }],
+        })
+    };
+    let configuration = |name: &str, processor: &str, population: &[u32], heads: u32| {
+        json!({
+            "machine": name,
+            "population": population,
+            "processor": processor,
             "stores": [
                 {"name": "nvram0", "size": 256, "initial": "zero"},
                 {"name": "flash0", "size": 4096, "initial": "boot-prom"},
@@ -160,9 +166,8 @@ fn machines() -> Description {
             "engine": {ID: {"heads": heads, "display": heads > 0}},
         })
     };
-    let mut fake = topology("fake", 1);
-    fake["populations"] = json!([[1], [1, 1]]);
-    let mut blank = topology("fakeblank", 1);
+    let one = |name: &str, heads: u32| configuration(name, "fake-cpu", &[1], heads);
+    let mut blank = one("fakeblank", 1);
     blank["engine"][ID]["start-blank"] = json!(true);
     blank["graphics"] = json!({
         "max-pipes": 1,
@@ -183,21 +188,25 @@ fn machines() -> Description {
             }],
         }],
     });
-    let mut big = topology("fakebig", 1);
+    let mut big = one("fakebig", 1);
     big["engine"][ID]["size"] = json!([1280, 1024]);
-    // The processor the Indy preset names.
-    let mut indy = topology("indy", 0);
-    indy["processors"][0]["id"] = json!("r4400-150mhz");
+    let names = ["fake", "fakeview", "fakeblind", "fakeblank", "fakebig"];
+    let mut machines = names.map(|name| machine(name, "fake-cpu")).to_vec();
+    // The product of the format 4 machine fixtures, so they can be upgraded here.
+    machines.push(machine("origin200", "fake-cpu"));
+    // An Indy, whose last IRIX is 6.5.22, with the processor its preset names.
+    machines.push(machine("indy", "r4400-150mhz"));
     let reply = json!({
-        "schema": {"major": 4, "minor": 0},
-        "machines": [
-            {"name": "fake", "topologies": [
-                fake, topology("fakeview", 2), topology("fakeblind", 0), blank, big,
-            ]},
-            // The product of the format 4 machine fixtures, so they can be upgraded here.
-            {"name": "origin200", "topologies": [topology("origin200", 0)]},
-            // An Indy, whose last IRIX is 6.5.22.
-            {"name": "indy", "topologies": [indy]},
+        "machines": machines,
+        "configurations": [
+            one("fake", 1),
+            configuration("fake", "fake-cpu", &[1, 1], 1),
+            one("fakeview", 2),
+            one("fakeblind", 0),
+            blank,
+            big,
+            one("origin200", 0),
+            configuration("indy", "r4400-150mhz", &[1], 0),
         ],
     });
     Description::read(ID, reply).expect("the fake description is well formed")
@@ -303,7 +312,7 @@ impl Engine for FakeEngine {
             );
         }
         for item in &build.stores {
-            if !dir.state().join(format!("{}.raw", item.name)).is_file() {
+            if !dir.state().join(item.file()).is_file() {
                 report.push(
                     crate::Severity::Error,
                     format!("missing machine state {}", item.name),
@@ -355,9 +364,10 @@ impl Engine for FakeEngine {
             }
         }
         fs::create_dir(state)?;
-        let result = o.stores.iter().try_for_each(|item| {
-            fs::File::create(state.join(format!("{}.raw", item.name)))?.set_len(item.size)
-        });
+        let result = o
+            .stores
+            .iter()
+            .try_for_each(|item| fs::File::create(state.join(item.file()))?.set_len(item.size));
         if let Err(error) = result {
             let _ = fs::remove_dir_all(state);
             return Err(error.into());

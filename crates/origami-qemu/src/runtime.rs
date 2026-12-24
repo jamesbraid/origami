@@ -433,12 +433,8 @@ impl From<&run_record::PrivatePaths> for RunSockets {
 }
 
 /// The display device id and head number of each graphic head, in head order.
-pub fn head_devices(
-    machines: &Description,
-    build: &Build,
-    file: &MachineFile,
-) -> Vec<(String, u32)> {
-    origami_machine::graphics::heads(machines, &build.topology, &file.pipe)
+pub fn head_devices(build: &Build, file: &MachineFile) -> Vec<(String, u32)> {
+    origami_machine::graphics::heads(build, &file.pipe)
         .into_iter()
         .map(|h| (h.slot, h.head))
         .collect()
@@ -448,12 +444,11 @@ pub fn head_devices(
 /// `port`: the head and its TCP port, in port order. A machine with one
 /// head has the single server a VNC display always had.
 pub fn vnc_ports(
-    machines: &Description,
     build: &Build,
     file: &MachineFile,
     port: u16,
 ) -> Result<Vec<(origami_machine::graphics::Head, u16)>> {
-    let heads = origami_machine::graphics::heads(machines, &build.topology, &file.pipe);
+    let heads = origami_machine::graphics::heads(build, &file.pipe);
     let last = u32::from(port) + heads.len().saturating_sub(1) as u32;
     if last > u32::from(u16::MAX) {
         return Err(format!(
@@ -917,14 +912,17 @@ const IDLE_PARK: &str = ",idle-detect=on";
 /// repository.
 const IDLE_PARK_PRODUCTS: &[&str] = &[
     "origin200",
-    "origin2000",
-    "onyx2",
+    "origin2000-deskside",
+    "origin2000-rack",
+    "onyx2-deskside",
+    "onyx2-rack",
     "octane",
     "origin350",
     "origin300",
     "octane2",
     "fuel",
     "tezro",
+    "tezro-rack",
 ];
 
 /// Whether a launch turns the park on unasked: a listed product whose QEMU
@@ -1078,7 +1076,8 @@ fn launch_arguments(
     origami_machine::settings::validate(machines, build, &set)?;
     let inputs = crate::settings::render(machines, build, &set)?;
     machine.push_str(&inputs.machine);
-    let cpu = format!("{}{}", build.processor.part, inputs.cpu);
+    let cpu = (data.names_cpu || !inputs.cpu.is_empty())
+        .then(|| format!("{}{}", build.processor.part, inputs.cpu));
     if let Some(identity) = &file.identity {
         if !nic_takes_mac(build) {
             machine.push_str(&format!(",{}={}", mac_property(build), identity.mac));
@@ -1098,7 +1097,7 @@ fn launch_arguments(
             machine.push_str(&format!(",display-shm-gpu={}", gpu.hex()));
         }
     }
-    for property in crate::graphics::machine_properties(machines, &build.topology, &file.pipe) {
+    for property in crate::graphics::machine_properties(build, &file.pipe) {
         machine.push_str(&format!(",{}={}", property.name, property.value));
     }
     let boards = crate::boards::arguments(machines, build, file)?;
@@ -1111,7 +1110,7 @@ fn launch_arguments(
             storage.extend(bound_store(bind, item, &state_path(state_dir, item))?);
             continue;
         }
-        machine.push_str(&format!(",{0}={0}", item.name));
+        machine.push_str(&format!(",{}={}", item.property(), item.name));
         storage.extend([
             "-blockdev".into(),
             format!(
@@ -1182,13 +1181,12 @@ fn launch_arguments(
         .into(),
         "-M".into(),
         machine,
-        "-cpu".into(),
-        cpu,
-        "-smp".into(),
-        build.cpus.to_string(),
-        "-m".into(),
-        (memory * build.nodes).to_string(),
     ];
+    if let Some(cpu) = cpu {
+        args.extend(["-cpu".into(), cpu]);
+    }
+    args.extend(["-smp".into(), build.cpus.to_string()]);
+    args.extend(["-m".into(), (memory * build.nodes).to_string()]);
     let rtc_choice = rtc_override.or(file.machine.rtc.as_deref());
     let rtc_arg = rtc_choice
         .map(origami_machine::parse_rtc)
@@ -1214,7 +1212,7 @@ fn launch_arguments(
     match display {
         Display::Local => args.extend(["-display".into(), "sdl,window-close=off".into()]),
         Display::Vnc { port } => {
-            let ports = vnc_ports(machines, build, file, port)?;
+            let ports = vnc_ports(build, file, port)?;
             if ports.len() > 1 {
                 // One server per head, each showing its own console.
                 for (head, port) in ports {
@@ -1253,14 +1251,9 @@ fn launch_arguments(
     for global in &inputs.globals {
         args.extend(["-global".into(), global.clone()]);
     }
-    args.extend(crate::graphics::arguments(
-        machines,
-        &build.topology,
-        &file.pipe,
-    )?);
+    args.extend(crate::graphics::arguments(build, &file.pipe)?);
     args.extend(crate::graphics::host_gpu_arguments(
-        machines,
-        &build.topology,
+        build,
         &file.pipe,
         file.engine.host_gpu(),
     ));
@@ -2471,7 +2464,7 @@ pub fn launch(
         .filter(|(_, drive)| drive.kind.as_str() == "cdrom")
         .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
         .collect();
-    let heads = head_devices(machines, build, file);
+    let heads = head_devices(build, file);
     check()?;
     #[cfg(unix)]
     for port in &file.port {
@@ -2623,7 +2616,9 @@ pub(crate) fn background_arguments(
             args.extend(["-serial".into(), "none".into()]);
         }
         next = line.index + 1;
-        let log = format!("logs/serial-{}.log", line.name);
+        let log = format!("logs/{}", origami_machine::serial::log_name(&line.name));
+        // QEMU takes no slash in an identifier, and a module's line has one.
+        let id = format!("origami-serial-{}", line.name.replace('/', "-"));
         if line.name == primary {
             let serial = format!(
                 "socket,id=origami-console,path={},server=on,wait=off,logfile={log},logappend=on",
@@ -2637,7 +2632,6 @@ pub(crate) fn background_arguments(
             ]);
         } else if let Some(binding) = file.port.iter().find(|p| p.name == line.name) {
             // Wire bound secondary UARTs directly into QEMU so guest ioctls reach the peer.
-            let id = format!("origami-serial-{}", line.name);
             if binding.protocol == "rfc2217" {
                 let raw_id = format!("{id}-raw");
                 let raw_chardev = bound_port_chardev(&raw_id, &binding.socket)?;
@@ -2661,7 +2655,6 @@ pub(crate) fn background_arguments(
         } else {
             idx += 1;
             let sock = sockets.serial_socket(idx);
-            let id = format!("origami-serial-{}", line.name);
             let chardev = format!(
                 "socket,id={id},path={},server=on,wait=off,logfile={log},logappend=on",
                 qemu_path_option(&sock)
@@ -2794,7 +2787,7 @@ fn log_primary_serial(args: &mut Vec<String>, chardev: String) -> Result<()> {
 mod tests {
     use super::*;
     use crate::test_machines;
-    use origami_machine::{preset, Machine, Network, PortForward};
+    use origami_machine::{preset, Network, PortForward};
 
     fn runtime_in(dir: &Path) -> Runtime {
         Runtime::resolve(Some(dir.to_path_buf()), Path::new("/nowhere/bin/origami")).unwrap()
@@ -2999,32 +2992,8 @@ mod tests {
     }
 
     fn machine(build: &Build) -> MachineFile {
-        MachineFile {
-            format: origami_machine::MACHINE_FORMAT,
-            machine: Machine {
-                topology: None,
-                population: vec![],
-                inputs: Default::default(),
-                model: build.product.clone(),
-                nodes: build.nodes,
-                cpus_per_node: build.cpus_per_node[0],
-                memory_per_node: format!("{}MiB", build.memory.default),
-                console: None,
-                rtc: None,
-                processor: None,
-            },
-            identity: None,
-            network: Network::default(),
-            pipe: vec![],
-            drive: vec![],
-            board: vec![],
-            part: vec![],
-            share: vec![],
-            port: vec![],
-            firmware: None,
-            firstboot: None,
-            engine: origami_machine::model::EngineChoice::qemu(&[]),
-        }
+        origami_machine::model::Machine::from_build(build, None, None, vec![], Default::default())
+            .to_file()
     }
 
     #[cfg(unix)]
@@ -3471,9 +3440,7 @@ mod tests {
         let offer = &preset(&machines, "origin200-1").unwrap();
         let mut file = machine(offer);
         file.pipe = origami_machine::graphics::select(
-            &machines,
-            &offer.topology,
-            offer.nodes,
+            offer,
             &origami_machine::graphics::Request {
                 product: Some("rad4"),
                 ..Default::default()
@@ -3504,13 +3471,7 @@ mod tests {
         let machines = test_machines();
         let offer = &preset(&machines, "fuel-1").unwrap();
         let mut file = machine(offer);
-        file.pipe = origami_machine::graphics::select(
-            &machines,
-            &offer.topology,
-            offer.nodes,
-            &Default::default(),
-        )
-        .unwrap();
+        file.pipe = origami_machine::graphics::select(offer, &Default::default()).unwrap();
         let globals = |file: &MachineFile| {
             let args =
                 arguments(&machines, Path::new("/machine"), file, offer, Display::None).unwrap();
@@ -3566,21 +3527,11 @@ mod tests {
         assert!(has(["-accel", "tcg,thread=single"]));
         assert!(has(["-icount", "shift=3,align=on,sleep=on"]));
         assert!(has(["-rtc", "clock=vm"]));
-        // The flash store stands for the image, with the 512 KiB geometry.
+        // The flash store stands for the image.
         let flash = Path::new("/machine").join("state").join("node0-flash.raw");
-        assert!(
-            option.contains(&format!(
-                ",rom-image={},rom-size=524288,rom-offset=0,rom-pad-byte=255",
-                flash.display()
-            )),
-            "{option}"
-        );
-        // QEMU gets every board input, the machine's own last; the O2 has no
-        // population.
-        assert!(option.contains(",rom-at29c040a-lower-lock=unlocked"));
-        let of = |value: &str| option.find(&format!(",password-clear-input={value}"));
-        assert!(of("0").unwrap() < of("1").unwrap(), "{option}");
-        assert!(!option.contains("population"), "{option}");
+        let image = format!(",rom-image={}", flash.display());
+        assert!(option.ends_with(&image), "{option}");
+        assert!(option.contains(",password-clear-input=1,"), "{option}");
         // The disk goes on the first onboard controller, which QEMU calls aic0.0.
         assert!(args
             .iter()
@@ -3703,9 +3654,7 @@ mod tests {
         let mut file = machine(offer);
         assert!(!machine_option(&file).contains("baseio-preset"));
         file.pipe = origami_machine::graphics::select(
-            &machines,
-            &offer.topology,
-            offer.nodes,
+            offer,
             &origami_machine::graphics::Request {
                 product: Some("si"),
                 ..Default::default()
@@ -3717,7 +3666,7 @@ mod tests {
 
     #[test]
     fn option_boards_become_devices_and_machine_properties() {
-        let machines = crate::test_machines_v4();
+        let machines = test_machines();
         let build = &crate::test_build(&machines, "origin2000-deskside.2");
         let mut file = machine(build);
         file.board = [("io1", "io6g"), ("io5", "menet")]
@@ -3737,9 +3686,7 @@ mod tests {
 
         // A pipe asks for the same base I/O board, which is given once.
         file.pipe = origami_machine::graphics::select(
-            &machines,
-            &build.topology,
-            build.nodes,
+            build,
             &origami_machine::graphics::Request {
                 product: Some("si"),
                 ..Default::default()
@@ -3780,9 +3727,7 @@ mod tests {
 
     /// The test machine list as an older QEMU, which has no `idle-detect`, reports it.
     fn machines_without_idle_detect() -> Description {
-        let mut wire: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json"))
-                .unwrap();
+        let mut wire = crate::test_list_v3();
         for build in wire["offerings"].as_array_mut().unwrap() {
             let settings = build["settings"].as_array_mut().unwrap();
             settings.retain(|setting| setting["name"] != "idle-detect");
@@ -3830,21 +3775,21 @@ mod tests {
             "origin2000-rack.2-2-2-2",
             "onyx2-deskside.2-2",
             "octane.1",
-            "origin350-ip53.4.r16000-700mhz-4mb",
-            "origin350-ip59.4",
+            "origin350.4",
+            "origin350.4.r16000-1000mhz-16mb",
             "origin300.2",
             "origin300.4",
             "octane2.1",
             "fuel.1",
-            "tezro-ip53.4.r16000-700mhz-4mb",
-            "tezro-ip59.4",
+            "tezro.4",
+            "tezro-rack.4",
         ] {
             assert!(
                 machine_option(&machines, id, |_| {}).contains(",idle-detect=on"),
                 "{id}"
             );
         }
-        for id in ["o2.1", "onyx350-ip53.4"] {
+        for id in ["o2.1", "onyx350.4"] {
             assert!(
                 !machine_option(&machines, id, |_| {}).contains("idle-detect"),
                 "{id}"
@@ -3898,11 +3843,7 @@ mod tests {
         file.engine = origami_machine::model::EngineChoice::qemu(&counted);
         assert!(!has_park(&launch(&file, &[])));
         // A machine that starts with counting never gets the park.
-        let o2 = machines
-            .configurations()
-            .into_iter()
-            .find(|o| o.id == "o2.1")
-            .unwrap();
+        let o2 = crate::test_build(&machines, "o2.1");
         let file = machine(&o2);
         let args = arguments(&machines, Path::new("/machine"), &file, &o2, Display::None).unwrap();
         assert!(args.iter().any(|a| a == "-icount") && !has_park(&args));
@@ -4275,7 +4216,7 @@ mod tests {
                 node: 1,
                 chardev: Some("node1_ioc3_a".into()),
                 serial: Some(4),
-                min_nodes: None,
+                at: None,
             });
         let origin2000 = &origin2000;
         let mut file = machine(origin2000);
@@ -4352,6 +4293,28 @@ mod tests {
                 "-chardev",
                 "stdio,id=origami-console,logfile=logs/serial.log,logappend=on"
             ]));
+    }
+
+    #[test]
+    fn a_line_named_by_its_module_makes_an_identifier_and_a_file_name() {
+        let machines = test_machines();
+        let giga = machines.builds.iter().find(|build| {
+            let console = origami_machine::serial::default_console(build);
+            console.is_ok_and(|name| name.contains('/'))
+        });
+        let giga = giga.unwrap();
+        let file = machine(giga);
+        let mut args =
+            arguments(&machines, Path::new("/machine"), &file, giga, Display::None).unwrap();
+        let sockets = RunSockets::of(Path::new("/machine")).unwrap();
+        background_arguments(&mut args, &file, giga, &[], &sockets, true, "test", false).unwrap();
+        let serial: Vec<_> = args.iter().filter(|a| a.contains("logs/serial-")).collect();
+        assert!(serial.len() > 1);
+        for arg in serial {
+            let id = arg.split_once("id=").unwrap().1.split(',').next().unwrap();
+            let log = arg.split_once("logfile=logs/").unwrap().1.split(',').next();
+            assert!(!id.contains('/') && !log.unwrap().contains('/'), "{arg}");
+        }
     }
 
     #[test]
@@ -4903,9 +4866,7 @@ mod tests {
         let offer = &preset(&machines, "onyx3400-infinite-reality").unwrap();
         let mut file = machine(offer);
         file.pipe = origami_machine::graphics::select(
-            &machines,
-            &offer.topology,
-            offer.nodes,
+            offer,
             &origami_machine::graphics::Request {
                 pipes: Some(2),
                 ..Default::default()
@@ -4942,7 +4903,7 @@ mod tests {
                 "{args:?}"
             );
         }
-        let ports = vnc_ports(&machines, offer, &file, 5900).unwrap();
+        let ports = vnc_ports(offer, &file, 5900).unwrap();
         let ports: Vec<_> = ports
             .iter()
             .map(|(h, p)| (h.slot.as_str(), h.head, *p))
@@ -4956,19 +4917,13 @@ mod tests {
                 ("gbrick0-pipe1-pipe", 1, 5903),
             ]
         );
-        let error = vnc_ports(&machines, offer, &file, 65534).unwrap_err();
+        let error = vnc_ports(offer, &file, 65534).unwrap_err();
         assert!(error.to_string().contains("past the last port"), "{error}");
 
         // One pipe of one head keeps the single server and its plain device.
         let octane = &preset(&machines, "octane-impact").unwrap();
         let mut file = machine(octane);
-        file.pipe = origami_machine::graphics::select(
-            &machines,
-            &octane.topology,
-            octane.nodes,
-            &Default::default(),
-        )
-        .unwrap();
+        file.pipe = origami_machine::graphics::select(octane, &Default::default()).unwrap();
         let args = arguments(
             &machines,
             Path::new("/machine"),

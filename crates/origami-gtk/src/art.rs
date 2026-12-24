@@ -1,4 +1,4 @@
-//! Machine art: the shared product stills, picked by topology or product, in
+//! Machine art: the shared product stills, picked by product, in
 //! the light or dark file that matches the appearance.
 
 use adw::prelude::*;
@@ -11,7 +11,6 @@ const MANIFEST: &str = include_str!("../../../resources/identity/stills/manifest
 
 #[derive(Deserialize)]
 struct Manifest {
-    topologies: HashMap<String, String>,
     products: HashMap<String, String>,
     stills: HashMap<String, Still>,
 }
@@ -26,12 +25,10 @@ fn manifest() -> &'static Manifest {
     M.get_or_init(|| serde_json::from_str(MANIFEST).expect("the stills manifest parses"))
 }
 
-/// The still for a machine: its topology's, else its product's.
-pub fn of(product: &str, topology: Option<&str>) -> Option<&'static str> {
+/// The still for a product.
+pub fn of(product: &str) -> Option<&'static str> {
     let m = manifest();
-    let id = topology
-        .and_then(|t| m.topologies.get(t))
-        .or_else(|| m.products.get(product))?;
+    let id = m.products.get(product)?;
     m.stills.get_key_value(id).map(|(k, _)| k.as_str())
 }
 
@@ -269,13 +266,11 @@ mod tests {
     }
 
     #[test]
-    fn topology_beats_product() {
-        assert_eq!(of("onyx2", Some("onyx2-rack")), Some("onyx2-rack"));
-        assert_eq!(of("onyx2", None), Some("onyx2-deskside"));
-        assert_eq!(of("octane2", Some("unknown")), Some("octane2"));
-        assert_eq!(of("mystery", None), None);
-        assert_eq!(of("onyx4", Some("onyx4")), Some("onyx4"));
-        assert_eq!(of("origin3000", Some("onyx3400-ir")), None);
+    fn a_product_has_the_still_of_its_own_cabinet() {
+        assert_eq!(of("onyx2-rack"), Some("onyx2-rack"));
+        assert_eq!(of("origin2000-deskside"), Some("origin2000-deskside"));
+        assert_eq!(of("octane2"), Some("octane2"));
+        assert_eq!(of("mystery"), None);
         assert_eq!(colour("octane2"), 0x2e354e);
     }
 }

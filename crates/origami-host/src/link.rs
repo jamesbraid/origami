@@ -55,7 +55,7 @@ impl Link {
     pub fn new_for_line(dir: &Path, line: &str, primary: bool) -> (Arc<Link>, Vec<u8>) {
         let logs = dir.join("logs");
         let _ = fs::create_dir_all(&logs);
-        let filename = format!("serial-{line}.log");
+        let filename = origami_machine::serial::log_name(line);
         let log = logs.join(&filename);
         #[cfg(unix)]
         if primary {

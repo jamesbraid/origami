@@ -64,7 +64,7 @@ fn check_mode(build: &Build, file: &MachineFile, private: bool) -> Result<()> {
     if private && model.console == Console::L1 {
         return Err(format!(
             "iris serves the {} console on a TCP port only, and this app uses private sockets",
-            build.topology
+            build.product
         )
         .into());
     }
@@ -103,13 +103,10 @@ fn check_mode(build: &Build, file: &MachineFile, private: bool) -> Result<()> {
         .machine
         .console
         .as_deref()
-        .is_some_and(|c| c != console)
+        // A machine that lists its modules names the line's module too.
+        .is_some_and(|c| c.rsplit('/').next() != Some(console))
     {
-        return Err(format!(
-            "the PROM console of an iris {} is {console}",
-            build.topology
-        )
-        .into());
+        return Err(format!("the PROM console of an iris {} is {console}", build.product).into());
     }
     Ok(())
 }
@@ -474,7 +471,7 @@ mod tests {
 
     fn indy() -> (Build, MachineFile) {
         let machines = describe::description(Iris::Linked);
-        let build = machines.configurations()[0].clone();
+        let build = machines.builds[0].clone();
         let mut machine = Machine::from_build(&build, None, None, vec![], Default::default());
         machine.engine.id = crate::ENGINE.into();
         (build, machine.to_file())

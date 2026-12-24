@@ -1,6 +1,7 @@
 //! What to create and what to change, as plain data a front end fills in.
 
 use origami_machine::graphics;
+use origami_machine::modules::{Cable, Module};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -149,10 +150,15 @@ pub struct NetworkChange {
 pub struct ProductRequest {
     /// The product's id, such as `origin200`.
     pub product: String,
-    /// One of the product's arrangements; the usual one if left out.
-    pub arrangement: Option<String>,
+    /// How many node boards, where `processors` does not say; the usual number
+    /// if left out too.
+    pub nodes: Option<u32>,
     /// The processors on each node board; the engine's default if left out.
     pub processors: Option<Vec<u32>>,
+    /// The modules it is made of; the product's usual ones if left out.
+    pub modules: Vec<Module>,
+    /// The cables between them; the standard ones if left out.
+    pub cables: Vec<Cable>,
 }
 
 /// A machine to create.

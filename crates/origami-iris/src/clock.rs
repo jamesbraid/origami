@@ -33,6 +33,10 @@ impl Clocks {
         }
         for store in &build.stores {
             let ours = state_path(dir, store);
+            let beside = |what: &str| {
+                let file = store.file();
+                ours.with_file_name(file.replace(".raw", &format!("-{what}.raw")))
+            };
             let mut iris = state_path(run, store);
             if named_after_flash(build, &store.name) {
                 iris.set_file_name("node0-flash.raw.rtc");
@@ -45,12 +49,12 @@ impl Clocks {
             iris.as_mut_os_string().push(".clock");
             pairs.push(Pair {
                 iris,
-                ours: ours.with_file_name(format!("{}-clock.raw", store.name)),
+                ours: beside("clock"),
                 ram: false,
             });
             // QEMU's record of an O2's flash, which it will not start with once
             // iris has written the flash. It takes a blank one.
-            let record = ours.with_file_name(format!("{}-state.raw", store.name));
+            let record = beside("state");
             if dir == run && record.is_file() {
                 std::fs::write(&record, vec![0; std::fs::metadata(&record)?.len() as usize])?;
             }
@@ -159,7 +163,7 @@ mod tests {
     #[test]
     fn the_later_clock_wins_in_both_directions() {
         let machines = crate::describe::description(crate::describe::Iris::Linked);
-        let builds = machines.configurations();
+        let builds = &machines.builds;
         let octane2 = builds.iter().find(|b| b.product == "octane2").unwrap();
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");

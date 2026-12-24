@@ -381,7 +381,7 @@ fn init_sources(
     {
         return Err(format!(
             "IRIX {release} does not install on the {}",
-            vocabulary::get().product_label(&file.machine.model, file.machine.topology.as_deref())
+            vocabulary::get().product_label(&file.machine.product)
         )
         .into());
     }
@@ -1671,16 +1671,10 @@ mod tests {
         let file = MachineFile {
             format: crate::MACHINE_FORMAT,
             machine: Machine {
-                model: "origin200".into(),
-                nodes: 1,
-                cpus_per_node: 1,
+                product: "origin200".into(),
+                nodes: vec![1],
                 memory_per_node: "256MiB".into(),
-                console: None,
-                rtc: None,
-                processor: None,
-                topology: None,
-                population: vec![],
-                inputs: Default::default(),
+                ..Default::default()
             },
             identity: Some(crate::Identity {
                 mac: "08:00:69:12:34:56".into(),
@@ -1827,16 +1821,10 @@ mod tests {
         let file = MachineFile {
             format: crate::MACHINE_FORMAT,
             machine: Machine {
-                model: "origin200".into(),
-                nodes: 1,
-                cpus_per_node: 1,
+                product: "origin200".into(),
+                nodes: vec![1],
                 memory_per_node: "256MiB".into(),
-                console: None,
-                rtc: None,
-                processor: None,
-                topology: None,
-                population: vec![],
-                inputs: Default::default(),
+                ..Default::default()
             },
             identity: Some(crate::Identity {
                 mac: "08:00:69:12:34:56".into(),
@@ -2142,9 +2130,7 @@ mod tests {
             // Machines side by side need different addresses.
             let mac = format!("08:00:69:12:34:5{index}");
             let pipes = crate::graphics::select(
-                &machines,
-                &offer.topology,
-                offer.nodes,
+                offer,
                 &crate::graphics::Request {
                     product: Some(graphics),
                     ..Default::default()
@@ -2305,16 +2291,10 @@ mod tests {
         let file = MachineFile {
             format: crate::MACHINE_FORMAT,
             machine: Machine {
-                model: "origin200".into(),
-                nodes: 1,
-                cpus_per_node: 1,
+                product: "origin200".into(),
+                nodes: vec![1],
                 memory_per_node: "256MiB".into(),
-                console: None,
-                rtc: None,
-                processor: None,
-                topology: None,
-                population: vec![],
-                inputs: Default::default(),
+                ..Default::default()
             },
             identity: Some(crate::Identity {
                 mac: "08:00:69:12:34:56".into(),

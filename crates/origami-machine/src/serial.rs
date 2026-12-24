@@ -2,6 +2,12 @@
 
 use crate::{Build, Result};
 
+/// The file in `logs` of the serial line `line`. A line of a module is named
+/// `001i11/ioc3_a`, and a file name takes no slash.
+pub fn log_name(line: &str) -> String {
+    format!("serial-{}.log", line.replace('/', "-"))
+}
+
 /// The serial lines a console can use, as (`-serial` index, name, whether it
 /// is the primary console); lines of other nodes are not offered.
 fn console_ports(build: &Build) -> impl Iterator<Item = (usize, &str, bool)> {
@@ -42,7 +48,7 @@ pub fn default_console(build: &Build) -> Result<&str> {
     console_ports(build)
         .find(|(_, _, primary)| *primary)
         .map(|(_, name, _)| name)
-        .ok_or_else(|| format!("{} lists no node 0 console", build.topology).into())
+        .ok_or_else(|| format!("{} lists no node 0 console", build.product).into())
 }
 
 /// The `-serial` index of a console port, by default the machine list's.
@@ -58,7 +64,7 @@ pub fn console_line(build: &Build, port: Option<&str>) -> Result<usize> {
             let names: Vec<_> = console_ports(build).map(|(_, name, _)| name).collect();
             format!(
                 "{} has no {port} console; choose {}",
-                build.topology,
+                build.product,
                 names.join(" or ")
             )
             .into()
@@ -100,7 +106,7 @@ mod tests {
             node: 1,
             chardev: Some("node1_ioc3_a".into()),
             serial: Some(4),
-            min_nodes: None,
+            at: None,
         });
         assert_eq!(
             console_ports(&origin2000).collect::<Vec<_>>(),

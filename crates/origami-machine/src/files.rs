@@ -4,8 +4,8 @@
 use crate::error::{Kind, Kinded};
 use crate::model::{EngineChoice, FirmwareRecord, FirstBoot};
 use crate::{
-    graphics, migrate, profiles, vocabulary, Build, Drive, Identity, Machine, MachineFile, Network,
-    OptionBoard, Part, PortBinding, Result, Share,
+    graphics, migrate, vocabulary, Build, Cable, Drive, Identity, Machine, MachineFile, Module,
+    Network, OptionBoard, Part, PortBinding, Result, Share,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -68,13 +68,14 @@ fn check_format(text: &str, reads: u32, path: Option<&Path>) -> Result<()> {
 struct Definition {
     format: u32,
     product: String,
-    /// Left out where it has the product's own name.
+    /// The node boards of a standard machine; one where left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    arrangement: Option<String>,
+    nodes: Option<Nodes>,
+    /// The CPUs on each, where `nodes` does not list them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    processors: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     processor: Option<String>,
-    /// The CPUs on each node board.
-    processors: Vec<u32>,
     memory_per_node: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     console: Option<String>,
@@ -84,6 +85,10 @@ struct Definition {
     identity: Option<Identity>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     settings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    module: Vec<Module>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cable: Vec<Cable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     graphics: Vec<Board>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -97,6 +102,41 @@ struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     firstboot: Option<FirstBoot>,
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Nodes {
+    Alike(u32),
+    Each(Vec<u32>),
+}
+
+impl Definition {
+    fn node_boards(&self) -> Result<Vec<u32>> {
+        if !self.module.is_empty() {
+            let short = self.nodes.is_some() || self.processors.is_some();
+            return match short {
+                true => Err("a machine that lists modules has its node boards on them, not in nodes and processors".into()),
+                false => Ok(vec![]),
+            };
+        }
+        match (&self.nodes, self.processors) {
+            (Some(Nodes::Each(boards)), None) if !boards.is_empty() => Ok(boards.clone()),
+            (Some(Nodes::Each(_)), None) => Err("nodes lists no node board".into()),
+            (Some(Nodes::Each(_)), Some(_)) => {
+                Err("nodes lists each board's processors, so processors has no use".into())
+            }
+            (_, None) => Err("processors does not say how many each node board has".into()),
+            (Some(Nodes::Alike(count)), Some(_)) if !(1..=MOST_NODES).contains(count) => {
+                Err(format!("nodes must be from 1 to {MOST_NODES}").into())
+            }
+            (Some(Nodes::Alike(count)), Some(processors)) => Ok(vec![processors; *count as usize]),
+            (None, Some(processors)) => Ok(vec![processors]),
+        }
+    }
+}
+
+/// More than any machine SGI sold, to bound what a file can ask for.
+const MOST_NODES: u32 = 1024;
 
 /// A graphics board in its slot.
 #[derive(Deserialize, Serialize)]
@@ -203,10 +243,10 @@ impl Texts {
         check_format(&self.machine, MACHINE_FORMAT, None)?;
         match migrate::format(&self.machine).and_then(|found| u32::try_from(found).ok()) {
             Some(FORMAT_WITH_QEMU_TABLE) => {
-                Ok(toml::from_str::<migrate::Format4>(&self.machine)?.into())
+                toml::from_str::<migrate::Format4>(&self.machine)?.try_into()
             }
             Some(FORMAT_WITH_ENGINE_TABLE) => {
-                Ok(toml::from_str::<migrate::Format5>(&self.machine)?.into())
+                toml::from_str::<migrate::Format5>(&self.machine)?.try_into()
             }
             _ => {
                 let host = if self.host.is_empty() {
@@ -228,7 +268,7 @@ const LEFT_INPUTS: &str = "inputs";
 impl MachineFile {
     /// Whether the machine has a screen: a graphics board, or one of its own.
     pub fn has_display(&self) -> bool {
-        !self.pipe.is_empty() || crate::vocabulary::get().onboard_display(&self.machine.model)
+        !self.pipe.is_empty() || crate::vocabulary::get().onboard_display(&self.machine.product)
     }
 
     /// Run on the engine `id` from now on, with the table and the inputs it had
@@ -256,7 +296,7 @@ impl MachineFile {
     /// Name the processor `build` fits where the file leaves it to an
     /// engine's default, which another engine need not share.
     pub fn record_processor(&mut self, build: &Build) {
-        let id = || vocabulary::get().processor_id(&build.processor.id, &build.topology);
+        let id = || vocabulary::get().processor_id(&build.processor.id, &build.product);
         let processor = &mut self.machine.processor;
         processor.get_or_insert_with(|| id().to_owned());
     }
@@ -291,7 +331,14 @@ fn base_name(value: &str) -> &str {
 
 fn split(file: &MachineFile) -> (Definition, Host) {
     let machine = &file.machine;
-    let topology = machine.topology.as_ref();
+    let (nodes, processors) = match machine.nodes.as_slice() {
+        [] => (None, None),
+        [first, rest @ ..] if rest.iter().all(|board| board == first) => {
+            let count = Some(machine.nodes.len() as u32).filter(|count| *count > 1);
+            (count.map(Nodes::Alike), Some(*first))
+        }
+        boards => (Some(Nodes::Each(boards.to_vec())), None),
+    };
     let mut settings = machine.inputs.clone();
     let mut files = BTreeMap::new();
     for (name, value) in &mut settings {
@@ -303,19 +350,21 @@ fn split(file: &MachineFile) -> (Definition, Host) {
     }
     let definition = Definition {
         format: MACHINE_FORMAT,
-        product: machine.model.clone(),
-        arrangement: topology.filter(|name| **name != machine.model).cloned(),
+        product: machine.product.clone(),
+        nodes,
+        processors,
         processor: machine.processor.as_deref().map(|id| {
             // An earlier format may hold the name one engine gave it.
-            let topology = topology.unwrap_or(&machine.model);
-            vocabulary::get().processor_id(id, topology).to_owned()
+            let names = vocabulary::get();
+            names.processor_id(id, &machine.product).to_owned()
         }),
-        processors: profiles::population(machine),
         memory_per_node: machine.memory_per_node.clone(),
         console: machine.console.clone(),
         rtc: machine.rtc.clone(),
         identity: file.identity.clone(),
         settings,
+        module: machine.modules.clone(),
+        cable: machine.cables.clone(),
         graphics: file
             .pipe
             .iter()
@@ -373,10 +422,7 @@ fn split(file: &MachineFile) -> (Definition, Host) {
 }
 
 fn join(definition: Definition, mut host: Host) -> Result<MachineFile> {
-    let cpus_per_node = *definition
-        .processors
-        .first()
-        .ok_or("processors lists no node board")?;
+    let nodes = definition.node_boards()?;
     let mut inputs = definition.settings;
     for (name, value) in &mut inputs {
         // One edited by hand since names another file.
@@ -413,14 +459,11 @@ fn join(definition: Definition, mut host: Host) -> Result<MachineFile> {
     Ok(MachineFile {
         format: definition.format,
         machine: Machine {
-            topology: definition
-                .arrangement
-                .or_else(|| Some(definition.product.clone())),
-            population: definition.processors.clone(),
+            product: definition.product,
+            nodes,
+            modules: definition.module,
+            cables: definition.cable,
             inputs,
-            model: definition.product,
-            nodes: definition.processors.len() as u32,
-            cpus_per_node,
             processor: definition.processor,
             memory_per_node: definition.memory_per_node,
             console: definition.console,
@@ -456,6 +499,10 @@ fn join(definition: Definition, mut host: Host) -> Result<MachineFile> {
 /// Read the machine in `dir`.
 pub fn read_machine(dir: &Path) -> Result<MachineFile> {
     let path = dir.join(MACHINE);
+    // Taking the lock finishes a change that was cut short.
+    if crate::stores::moves_path(dir).exists() {
+        let _ = crate::control::try_lock_for_edit(dir);
+    }
     let newer = half_published(dir).and_then(|path| fs::read_to_string(path).ok());
     let text = newer.map_or_else(|| fs::read_to_string(&path), Ok);
     let text = text.map_err(|error| {
@@ -494,7 +541,7 @@ pub struct Staged {
 }
 
 /// What a staged file is called until it is published.
-fn staged(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn staged(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.new"))
 }
 
@@ -510,6 +557,7 @@ pub fn settle(dir: &Path) -> Result<()> {
     if let Some(machine) = half_published(dir) {
         fs::rename(machine, dir.join(MACHINE))?;
     }
+    crate::stores::settle(dir)?;
     clear_staged(dir);
     Ok(())
 }
@@ -549,6 +597,7 @@ impl Staged {
                 }
                 return Err(error.into());
             }
+            crate::stores::step();
         }
         #[cfg(unix)]
         fs::File::open(&self.dir)?.sync_all()?;
@@ -630,7 +679,7 @@ mod tests {
 
     const ORIGIN200: &str = "[machine]\nmodel = \"origin200\"\ntopology = \"origin200\"\npopulation = [1]\nnodes = 1\ncpus_per_node = 1\n\
                              memory_per_node = \"256MiB\"\n";
-    const DEFINITION: &str = "format = 6\nproduct = \"origin200\"\nprocessors = [2]\n\
+    const DEFINITION: &str = "format = 6\nproduct = \"origin200\"\nprocessors = 2\n\
                               memory_per_node = \"512MiB\"\n";
 
     fn parse(machine: &str, host: &str) -> Result<MachineFile> {
@@ -792,8 +841,7 @@ mod tests {
         .unwrap();
         assert_eq!(file.engine, EngineChoice::default());
         assert_eq!(file.network, Network::default());
-        assert_eq!(file.machine.topology.as_deref(), Some("origin200"));
-        assert_eq!((file.machine.nodes, file.machine.cpus_per_node), (1, 2));
+        assert_eq!(file.machine.nodes, [2]);
         assert_eq!((file.drive.len(), file.drive[0].image.as_str()), (1, ""));
         assert_eq!(
             crate::missing_image(&file.drive[0]),

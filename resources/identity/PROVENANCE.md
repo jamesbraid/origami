@@ -91,7 +91,7 @@ each as `<name>-light@2x.png` and `<name>-dark@2x.png`, which the apps pick by
 appearance. The archive's `weight_scale` is not applied: the fixed squares
 above already balance flat and tall machines.
 
-`manifest.json` maps Origami topologies and products to a still and carries
+`manifest.json` maps Origami products to a still and carries
 each still's name and colour. A colour is the median of the body pixels
 (opaque, 40th to 80th luminance percentile) of the machine's 512 pixel render.
 It is not re-measured when the archive changes, so a chassis tint does not move
@@ -100,7 +100,7 @@ with the artwork. Machines the archive has no render for, such as the Onyx
 
 The apps show every still as it is, with no badge for hinv's review status,
 which the archive's own manifest records. Several stills show a different
-machine variant than the one an Origami topology selects (for example Origin
+machine variant than the product (for example Origin
 200 variants all use the tower, and Onyx 3000 uses the short rack V-brick
 still), because hinv has no closer one.
 

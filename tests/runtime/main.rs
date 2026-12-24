@@ -175,8 +175,18 @@ fn builds_machine_type(build: &origami_machine::Build) -> bool {
     });
     listed
         .lines()
-        .any(|line| line.split_whitespace().next() == Some(&build.machine))
+        .any(|line| line.split_whitespace().next() == Some(&build.product))
 }
+
+/// The machines whose I-brick has no PS/2 ports.
+const USB_ONLY: &[&str] = &[
+    "onyx3000",
+    "onyx3400",
+    "origin3200",
+    "origin3400",
+    "origin3800",
+    "origin3900",
+];
 
 /// MiB of memory the host can give a new process, where it says (Linux).
 fn available_mib() -> Option<u64> {
@@ -202,7 +212,7 @@ fn check_preset(root: &Path, name: &str, build: &origami_machine::Build) -> Vec<
         }
     };
     for item in &build.stores {
-        let path = machine.join(format!("state/{}.raw", item.name));
+        let path = origami_machine::stores::state_path(&machine, item);
         match fs::metadata(&path) {
             Ok(metadata) if metadata.len() == item.size => (),
             other => failures.push(format!("{name}: {}: {other:?}", path.display())),
@@ -229,7 +239,7 @@ fn check_preset(root: &Path, name: &str, build: &origami_machine::Build) -> Vec<
             let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
             let usb =
                 shown.contains(" -device usb-kbd,bus=usb-bus.0 -device usb-mouse,bus=usb-bus.0");
-            if usb == (build.product == "origin3000") && !shown.contains("usb-tablet") {
+            if usb == USB_ONLY.contains(&&*build.product) && !shown.contains("usb-tablet") {
                 Ok(())
             } else {
                 Err(format!("show-command USB input is {usb}: {shown}"))
@@ -276,26 +286,13 @@ fn every_preset_creates_reopens_and_starts_paused() {
             failures.push(format!("{}: {error}", profile.id));
         }
     }
-    // Every topology the upgrade moves a machine to must exist, or the rename
-    // would silently not apply.
-    for topology in origami_machine::migrate::renamed_to() {
-        if !machines
-            .configurations()
-            .iter()
-            .any(|o| o.topology == topology)
-        {
-            failures.push(format!(
-                "the upgrade moves machines to {topology}, which QEMU lacks"
-            ));
-        }
-    }
     let manifest = origami_machine::assets::manifest().unwrap();
     // Only presets create machines, so a configuration with no preset, such as
     // the O2 whose PROM has no download, needs none.
     for (_, build) in origami_machine::presets(&machines) {
         for input in &build.firmware {
             if manifest.get(&input.kind).is_err() {
-                failures.push(format!("{}: no {} download", build.topology, input.kind));
+                failures.push(format!("{}: no {} download", build.product, input.kind));
             }
         }
     }
@@ -455,18 +452,9 @@ fn the_fakes_machine_list_is_cut_from_the_real_one() {
         "the machine list version moved"
     );
     assert_eq!(fixture["schema"], real["schema"], "the schema moved");
-    let (fixture, real, keys): (_, _, &[&str]) = if described {
-        (
-            topologies_apart(fixture),
-            topologies_apart(real),
-            &["machines", "topologies", "properties"],
-        )
-    } else {
-        (
-            fixture,
-            real,
-            &["offerings", "topologies", "setting-definitions"],
-        )
+    let keys: &[&str] = match described {
+        true => &["machines", "modules", "properties"],
+        false => &["offerings", "topologies", "setting-definitions"],
     };
     let mut stale = Vec::new();
     for &key in keys {
@@ -486,19 +474,6 @@ fn the_fakes_machine_list_is_cut_from_the_real_one() {
         "regenerate tests/fixtures/{name} with generate-machines.py; the real list has no record for:\n{}",
         stale.iter().map(|record| record.chars().take(300).collect::<String>()).collect::<Vec<_>>().join("\n")
     );
-}
-
-/// A schema-4 reply with every machine's topologies in one list of their own,
-/// since the fixture keeps only some of them.
-fn topologies_apart(mut reply: serde_json::Value) -> serde_json::Value {
-    let mut topologies = Vec::new();
-    for machine in reply["machines"].as_array_mut().unwrap() {
-        if let serde_json::Value::Array(own) = machine["topologies"].take() {
-            topologies.extend(own);
-        }
-    }
-    reply["topologies"] = topologies.into();
-    reply
 }
 
 /// Whether every field of `cut` is in `whole`, with the same value.
@@ -590,7 +565,6 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
         ("tezro", "tezro-tower-multi"),
         ("onyx350", "onyx350-compat"),
     ] {
-        let new = &origami_machine::preset(&machines, preset).unwrap().topology;
         let build = &origami_machine::preset(&machines, preset).unwrap();
         let machine = root.join(preset);
         let mut args: Vec<OsString> = vec!["--preset".into(), preset.into()];
@@ -608,10 +582,10 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
             "format = 5\n[machine]\ntopology = \"{old}\"\npopulation = {:?}\nmodel = \"{}\"\n\
              nodes = {}\ncpus_per_node = {}\nmemory_per_node = \"{}\"\n\
              [identity]\nmac = \"{}\"\n[engine]\nid = \"qemu\"\n",
-            m.population,
-            m.model,
-            m.nodes,
-            m.cpus_per_node,
+            build.cpus_per_node,
+            m.product,
+            build.nodes,
+            m.cpus_per_node(),
             m.memory_per_node,
             file.identity.as_ref().unwrap().mac
         );
@@ -625,11 +599,7 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
         fs::remove_file(machine.join("host.toml")).unwrap();
         let before = fs::read(machine.join(format!("state/{}.raw", build.stores[0].name))).unwrap();
 
-        let error = run(root, "config validate", &machine, &[]).unwrap_err();
-        assert!(
-            error.contains(&format!("topology '{old}' is now '{new}'")),
-            "{error}"
-        );
+        run(root, "config validate", &machine, &[]).unwrap();
         run(root, "config upgrade", &machine, &[]).unwrap();
         run(root, "config validate", &machine, &[]).unwrap();
         let after = fs::read(machine.join(format!("state/{}.raw", build.stores[0].name))).unwrap();

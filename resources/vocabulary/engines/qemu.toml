@@ -3,12 +3,12 @@
 [[processor]]
 id = "r10000-195mhz-1mb"
 name = "cpu0"
-arrangements = ["octane"]
+products = ["octane"]
 
 [[processor]]
 id = "r12000-360mhz-2mb"
 name = "cpu0"
-arrangements = ["octane2"]
+products = ["octane2"]
 
 [[board]]
 id = "pci-scsi-53c810"

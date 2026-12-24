@@ -10,8 +10,9 @@ pub struct OrigamiOffering {
     pub label: String,
     pub engine: String,
     pub product: String,
+    /// The product again: the apps look its picture up by this first.
     pub topology: String,
-    /// What a person calls the topology, such as `Origin 200`.
+    /// What a person calls the product, such as `Origin 200`.
     pub topology_name: String,
     /// Whether a machine made with the defaults has a graphics head.
     pub has_display: bool,
@@ -69,9 +70,9 @@ impl From<f::OfferingSummary> for OrigamiOffering {
             id: o.id,
             label: o.label,
             engine: o.engine,
+            topology: o.product.clone(),
             product: o.product,
-            topology: o.topology,
-            topology_name: o.topology_name,
+            topology_name: o.product_label,
             has_display: o.has_display,
             runs_irix: o.runs_irix,
             nodes: o.nodes,
@@ -213,7 +214,7 @@ pub struct OrigamiCreateRequest {
     pub name: String,
     pub offering: String,
     pub memory_per_node_mib: Option<u32>,
-    /// A graphics product, or "none"; without it the topology's default pipe.
+    /// A graphics product, or "none"; without it the machine's default pipe.
     pub graphics: Option<String>,
     pub boot_prom: Option<String>,
     pub io_prom: Option<String>,
@@ -432,10 +433,10 @@ impl OrigamiCore {
             .map(|m| OrigamiMachineSummary {
                 key: m.key,
                 name: m.name,
+                topology: Some(m.product.clone()).filter(|p| !p.is_empty()),
+                topology_name: Some(m.product_label.clone()).filter(|p| !p.is_empty()),
                 product: m.product,
                 product_label: m.product_label,
-                topology: m.topology,
-                topology_name: m.topology_name,
                 cards: m
                     .cards
                     .into_iter()

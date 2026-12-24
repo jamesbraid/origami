@@ -718,10 +718,10 @@ fn read_logs(
         "runner" => "runner.log".to_owned(),
         "serial" => "serial.log".to_owned(),
         "shares" => "shares.log".to_owned(),
-        other if other.contains('/') || other.contains('\\') || other.contains("..") => {
+        other if other.contains('\\') || other.contains("..") => {
             return Err(format!("invalid log stream '{other}'").into());
         }
-        other => format!("serial-{other}.log"),
+        other => origami_machine::serial::log_name(other),
     };
     let path = control_dir.join("logs").join(&filename);
     let content = std::fs::read_to_string(&path)
@@ -924,7 +924,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         json!({
                             "preset": name,
                             "id": build.id.to_string(),
-                            "topology": build.topology,
+                            "product": build.product,
                             "cpus": build.cpus,
                             "nodes": build.nodes,
                             "processor": build.processor.id,
@@ -939,7 +939,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         }
         Action::Create(args) => {
             let spec = args.spec()?;
-            if let Some(product) = args.product() {
+            if let Some(product) = args.product()? {
                 let able: Vec<&dyn Engine> = match args.engine {
                     Some(choice) => vec![engines.by_choice(choice)],
                     None => engines.all(),
@@ -1118,7 +1118,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             if !json_out {
                 match display {
                     runtime::Display::Vnc { port } => {
-                        let servers = runtime::vnc_ports(machines, &offer, file, port)?;
+                        let servers = runtime::vnc_ports(&offer, file, port)?;
                         if servers.len() > 1 {
                             for (head, port) in servers {
                                 println!("vnc 127.0.0.1:{port}: {} head {}", head.slot, head.head);
@@ -1126,7 +1126,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         }
                     }
                     runtime::Display::Local => {
-                        let heads = graphics::heads(machines, &offer.topology, &file.pipe);
+                        let heads = graphics::heads(&offer, &file.pipe);
                         if heads.len() > 1 {
                             println!("{} windows, one for each head", heads.len());
                         }
@@ -1553,6 +1553,18 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         report.result("no changes");
                     }
                     chosen.iter_mut().for_each(origami_core::Chosen::keep);
+                    emit(&report, json_out);
+                }
+                ConfigAction::Modules(args) => {
+                    let change = args.change();
+                    let report = match change.edits.is_empty() {
+                        true => origami_core::module_list(engines.of(dir), dir)?,
+                        false => origami_core::apply_change(
+                            engines.of(dir),
+                            dir,
+                            &Change::EditModules(change),
+                        )?,
+                    };
                     emit(&report, json_out);
                 }
                 ConfigAction::Nvram { action } => match action {

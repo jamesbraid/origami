@@ -1693,11 +1693,11 @@ fn diagnostics_asks_how_a_run_started_once_not_every_second() {
 fn offerings_and_machines_say_what_they_are_called_and_whether_they_have_a_display() {
     let f = fixture();
     let offerings = f.core.catalogue().unwrap();
-    // The fake description names no topology; an engine says for itself whether
+    // The fake description names no board; an engine says for itself whether
     // a configuration has a display, so one with heads does and a blind one not.
     assert_eq!(
         (
-            offerings[0].topology_name.as_str(),
+            offerings[0].product_label.as_str(),
             offerings[0].has_display
         ),
         ("fake", true)
@@ -1706,7 +1706,7 @@ fn offerings_and_machines_say_what_they_are_called_and_whether_they_have_a_displ
     assert!(!blind.has_display);
     let key = f.create("m", "fake.1");
     let summary = |f: &Fixture| f.core.list_machines().unwrap().remove(0);
-    assert_eq!(summary(&f).topology_name.as_deref(), Some("fake"));
+    assert_eq!(summary(&f).product_label, "fake");
     assert!(!summary(&f).has_display);
     assert!(!f.core.open_machine(&key).unwrap().view().has_display);
     // A machine file with a pipe has a display, whatever the engine says.
@@ -1721,17 +1721,14 @@ fn offerings_and_machines_say_what_they_are_called_and_whether_they_have_a_displ
     // The view of the same machine, opened by a fresh core, agrees.
     let again = fixture_in(f.root.path());
     assert!(again.core.open_machine(&key).unwrap().view().has_display);
-    // A topology the name table knows reaches the summary by its real name.
+    // A product the name table knows reaches the summary by its real name.
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(
         &toml,
-        text.replace(
-            "product = \"fake\"",
-            "product = \"fake\"\narrangement = \"origin200\"",
-        ),
+        text.replace("product = \"fake\"", "product = \"origin200\""),
     )
     .unwrap();
-    assert_eq!(summary(&f).topology_name.as_deref(), Some("Origin 200"));
+    assert_eq!(summary(&f).product_label, "Origin 200");
 }
 
 #[test]

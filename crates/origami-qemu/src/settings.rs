@@ -132,7 +132,7 @@ pub fn render(
         }
         let setting = build
             .setting(name)
-            .ok_or_else(|| format!("{} does not take {name}", build.topology))?;
+            .ok_or_else(|| format!("{} does not take {name}", build.product))?;
         let definition = definition(machines, name)?;
         let target = &target(definition)?;
         let (base, form) = property_and_form(name, target)?;
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn a_serial_lines_setting_is_refused_rather_than_ignored() {
         let machines = test_machines();
-        let build = &crate::test_build(&machines, "onyx3400-ir.4-4-4-4");
+        let build = &crate::test_build(&machines, "onyx3400.4-4-4-4");
         let set = inputs(&[("l2-controller", "1")]);
         for error in [
             validate(&machines, build, &set).unwrap_err(),
@@ -304,10 +304,13 @@ mod tests {
 
     #[test]
     fn a_keyed_list_numbers_the_keys_given_in_slot_order() {
-        let machines = test_machines();
+        let machines = crate::describe::read(&crate::test_list_v3()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let record = file(dir.path(), "board.bin", 512);
-        let expansion = &crate::test_build(&machines, "origin300-pci-expansion.2");
+        let expansion = &crate::test_build(
+            &machines,
+            "origin300.2+1=origin300-module+2=pci-expansion-module",
+        );
         let given = inputs(&[
             ("controller-board-eeprom.1/2", &record),
             ("controller-board-eeprom.1/0", &record),
@@ -347,17 +350,13 @@ mod tests {
         let rendered = render(
             &machines,
             origin200,
-            &inputs(&[("dip-switches", "pod,verbose")]),
+            &inputs(&[("dip-switches", "local-pod,verbose")]),
         )
         .unwrap();
         assert_eq!(rendered.machine, ",elsc-dip-switches=20");
         let rendered = render(&machines, origin200, &inputs(&[("dip-switches", "3")])).unwrap();
         assert_eq!(rendered.machine, ",elsc-dip-switches=3");
         assert!(validate(&machines, origin200, &inputs(&[("dip-switches", "bogus")])).is_err());
-        // The same name means another number on a machine with more nodes.
-        let dual = &preset(&machines, "origin200-dual").unwrap();
-        let rendered = render(&machines, dual, &inputs(&[("dip-switches", "pod")])).unwrap();
-        assert_eq!(rendered.machine, ",elsc-dip-switches=8");
     }
 
     #[test]

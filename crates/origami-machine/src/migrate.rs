@@ -2,19 +2,21 @@
 //! PROM and let the launcher build flash and NVRAM files under its own
 //! names. Format 2 machines predate the module controller NVRAM store.
 //! Formats 1 to 3 name their graphics with one word, which becomes the
-//! pipes the description describes. Formats 4 and 5 are read as they are; each
-//! step before them ends at format 4. A current machine gains the flash store
-//! each InfiniteReality pipe slot has had since QEMU gave it one.
+//! pipes the description describes; each step before 4 ends at format 4.
+//! Formats 4 and 5 are read as they are where no file takes another name.
 
 use crate::error::{Kind, Kinded};
 use crate::graphics::Pipe;
 use crate::model::{EngineChoice, FirmwareRecord, FirstBoot, QEMU_ENGINE};
+use crate::modules::renumbered;
 use crate::stores::StorePreparer;
+use crate::vocabulary::{self, Topology};
 use crate::{
     resolve, Build, Description, Drive, Identity, Machine, MachineFile, MachineInit, Network,
     PortBinding, Result, Share,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -116,11 +118,9 @@ fn from_format2(
     prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<Vec<String>> {
-    let mut table: toml::Table = toml::from_str(text)?;
-    let notes = upgrade_graphics(machines, &mut table)?;
-    let file = file_from_table(table)?;
+    let (file, notes) = upgrade_graphics(machines, toml::from_str(text)?)?;
     let build = &machines.build(&file.machine)?;
-    let missing = crate::stores::missing(dir, build);
+    let missing = missing(dir, build);
     // Only these hold nothing the guest saved, so a fresh file is right.
     if let Some(item) = missing
         .iter()
@@ -134,7 +134,7 @@ fn from_format2(
     }
     let proms = (prom, io_prom);
     crate::stores::add(stores, dir, build, &missing, "state.format3", proms)?;
-    replace_file(dir, &file)?;
+    write(dir, &file, build)?;
     Ok(notes)
 }
 
@@ -146,10 +146,8 @@ pub fn is_bookkeeping(note: &str) -> bool {
         .any(|start| note.starts_with(start))
 }
 
-/// Bring a current machine up to date with the description: a topology or
-/// setting the description renamed takes its new name, and each InfiniteReality
-/// pipe gets the flash store it lacks. Returns None when the machine needs
-/// neither.
+/// Bring a machine of format 4 or later up to date, with the flash store each
+/// InfiniteReality pipe may lack. Returns None when it needs nothing.
 fn from_current(
     stores: &dyn StorePreparer,
     dir: &Path,
@@ -169,50 +167,38 @@ fn from_current(
         }
         return Ok((!notes.is_empty()).then_some(notes));
     };
-    let mut table: toml::Table = toml::from_str(text)?;
-    let renamed = renew(
-        machines,
-        table
-            .get_mut("machine")
-            .and_then(toml::Value::as_table_mut)
-            .ok_or("no [machine] table")?,
-    )?;
-    let converted = rename_identity_serial(&mut table);
+    let table: toml::Table = toml::from_str(text)?;
+    let machine = old_machine(&table)?;
+    let renamed = machine.renames_files();
     let mut file = file_from_table(table)?;
-    let removed = remove_retired(machines, &mut file)?;
-    let mut notes = removed.clone();
-    if let Some(note) = &converted {
-        notes.push(note.clone());
-    }
-    if !renamed.is_empty() || !removed.is_empty() {
-        // The renamed machine must be one the description offers, and keep its
-        // storage: QEMU refuses a state directory that lacks an item.
-        let build = &machines.build(&file.machine)?;
-        let state = dir.join("state");
-        if let Some(item) = build
-            .stores
-            .iter()
-            .find(|item| !item.replaceable() && !state.join(format!("{}.raw", item.name)).is_file())
-        {
+    let mut notes = remove_retired(machines, &mut file)?;
+    notes.extend(machine.changes()?);
+    let build = &machines.build(&file.machine)?;
+    if build.listed || !notes.is_empty() {
+        // The changed machine has to keep its storage: QEMU refuses a state
+        // directory that lacks an item.
+        if let Some(item) = missing(dir, build).iter().find(|item| !item.replaceable()) {
             return Err(format!(
-                "{} lacks {}.raw that its new topology needs; recreate the machine",
+                "{} lacks {}.raw that the machine needs; recreate the machine",
                 dir.display(),
                 item.name
             )
             .into());
         }
-        crate::graphics::validate(machines, &build.topology, build.nodes, &file.pipe)?;
+        crate::graphics::validate(build, &file.pipe)?;
         crate::settings::validate(machines, build, &file.machine.inputs)?;
-        notes.extend(renamed.iter().cloned());
     }
     notes.extend(
         add_replaceable(stores, dir, machines, &mut file, prom, io_prom)?.unwrap_or_default(),
     );
-    replace_file(dir, &file)?;
+    write(dir, &file, build)?;
+    let older = match renamed {
+        true => ". Older Origami releases would not find the renamed files under state/ with it",
+        false => ", which older Origami releases can read",
+    };
     notes.push(format!(
         "machine.toml is now format {}, with what is about this computer in host.toml; the \
-         format {old} file is kept as machine.toml.format{old}, which older Origami releases \
-         can read",
+         format {old} file is kept as machine.toml.format{old}{older}",
         crate::MACHINE_FORMAT,
     ));
     Ok(Some(notes))
@@ -234,93 +220,45 @@ fn remove_retired(machines: &Description, file: &mut MachineFile) -> Result<Vec<
     Ok(notes)
 }
 
-/// Store the number an unreleased build kept as `[identity] serial` under
-/// its name in QEMU's interface, `emu-id`: `serial` there is the system
-/// serial as text. Returns what changed.
-fn rename_identity_serial(table: &mut toml::Table) -> Option<String> {
-    let identity = table.get_mut("identity")?.as_table_mut()?;
-    let number = identity.get("serial")?.as_integer()?;
-    identity.remove("serial");
-    identity.insert("emu-id".into(), number.into());
-    Some(format!("[identity] serial {number} is now emu-id {number}"))
+/// The stores of `build` the machine in `dir` has under neither the name an
+/// earlier format gave them nor their own.
+fn missing<'a>(dir: &Path, build: &'a Build) -> Vec<&'a crate::describe::Store> {
+    let mut missing = crate::stores::missing(dir, build);
+    missing.retain(|item| !old_file(dir, item).is_file());
+    missing
 }
 
-/// Give the machine in `table` the topology, processor and settings the
-/// description now names, and say what changed.
-///
-/// A version 2 machine list named a node board with `board=`; a version 3
-/// topology is one board, so the stored board folds into the topology name.
-fn renew(machines: &Description, machine: &mut toml::Table) -> Result<Vec<String>> {
-    let mut notes = vec![];
-    let board = machine.remove("board");
-    let board = board.as_ref().and_then(toml::Value::as_str);
-    if let Some(topology) = machine
-        .get("topology")
-        .and_then(toml::Value::as_str)
-        .map(str::to_string)
-    {
-        let population = stored_population(machine);
-        let (now, processor) = current_topology(machines, &topology, board, &population)?;
-        if let Some(processor) = processor {
-            if machine.contains_key("processor") {
-                return Err(format!(
-                    "topology '{topology}' was a clock option of {now} and the machine names \
-                     processor {}",
-                    machine["processor"]
-                )
-                .into());
-            }
-            machine.insert("processor".into(), processor.into());
-        }
-        if now != topology {
-            notes.push(format!(
-                "topology {topology} is now {now}{}",
-                processor.map_or(String::new(), |id| format!(" with processor {id}"))
-            ));
-            machine.insert("topology".into(), now.into());
-        } else if board.is_some() {
-            notes.push(format!("topology {topology} no longer names a board"));
-        }
-    }
-    if let Some(inputs) = machine
-        .get_mut("inputs")
-        .and_then(toml::Value::as_table_mut)
-    {
-        for (old, value) in std::mem::take(inputs) {
-            let new = current_input(&old)?;
-            if new != old {
-                notes.push(format!("input {old} is now {new}"));
-            }
-            inputs.insert(new, value);
-        }
-    }
-    Ok(notes)
+fn old_file(dir: &Path, item: &crate::describe::Store) -> PathBuf {
+    dir.join("state").join(format!("{}.raw", item.name))
 }
 
-/// The CPUs per node a stored machine has.
-fn stored_population(machine: &toml::Table) -> Vec<u32> {
-    let numbers = |value: &toml::Value| -> Option<Vec<u32>> {
-        value
-            .as_array()?
-            .iter()
-            .map(|n| n.as_integer().and_then(|n| u32::try_from(n).ok()))
-            .collect()
-    };
-    if let Some(population) = machine.get("population").and_then(numbers) {
-        if !population.is_empty() {
-            return population;
+/// Write `file`, and give its stores and serial lines the names a machine of
+/// `build` has them by.
+fn write(dir: &Path, file: &MachineFile, build: &Build) -> Result<()> {
+    let mut file = file.clone();
+    let now = |name: &str| renumbered(&build.product, build.nodes as usize, name);
+    let lines = file.port.iter_mut().map(|port| &mut port.name);
+    for name in lines.chain(&mut file.machine.console) {
+        *name = now(name);
+        let named = |line: &&crate::describe::SerialLine| {
+            line.node == 0 && line.own_name().as_ref() == Some(name)
+        };
+        if let Some(line) = build.consoles.iter().find(named) {
+            *name = line.chardev.clone().unwrap_or_default();
         }
     }
-    let count = |key: &str| {
-        machine
-            .get(key)
-            .and_then(toml::Value::as_integer)
-            .and_then(|n| u32::try_from(n).ok())
-    };
-    match (count("nodes"), count("cpus_per_node")) {
-        (Some(nodes), Some(cpus)) => vec![cpus; nodes as usize],
-        _ => vec![],
+    let mut renamed = vec![];
+    for old in &build.stores {
+        let own = now(&old.name);
+        let item = build.stores.iter().find(|item| item.name == own);
+        let to = item.unwrap_or(old).file();
+        let from = format!("{}.raw", old.name);
+        let has = |file: &str| dir.join("state").join(file).is_file();
+        if from != to && has(&from) && (!has(&to) || own != old.name) {
+            renamed.push((from, to));
+        }
     }
+    crate::stores::move_and_write(dir, &file, renamed)
 }
 
 /// The initial contents of an InfiniteReality pipe's flash store. Nothing in
@@ -340,7 +278,7 @@ fn add_replaceable(
     io_prom: Option<&Path>,
 ) -> Result<Option<Vec<String>>> {
     let build = &machines.build(&file.machine)?;
-    let mut missing = crate::stores::missing(dir, build);
+    let mut missing = missing(dir, build);
     missing.retain(|item| item.replaceable());
     if missing.is_empty() {
         return Ok(None);
@@ -373,15 +311,13 @@ fn from_format3(
     prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<Vec<String>> {
-    let mut table: toml::Table = toml::from_str(text)?;
-    let mut notes = upgrade_graphics(machines, &mut table)?;
-    let mut file = file_from_table(table)?;
+    let (mut file, mut notes) = upgrade_graphics(machines, toml::from_str(text)?)?;
     let build = &machines.build(&file.machine)?;
-    crate::graphics::validate(machines, &build.topology, build.nodes, &file.pipe)?;
+    crate::graphics::validate(build, &file.pipe)?;
     notes.extend(
         add_replaceable(stores, dir, machines, &mut file, prom, io_prom)?.unwrap_or_default(),
     );
-    replace_file(dir, &file)?;
+    write(dir, &file, build)?;
     Ok(notes)
 }
 
@@ -391,9 +327,144 @@ fn file_from_table(table: toml::Table) -> Result<MachineFile> {
     let format = table.get("format").and_then(toml::Value::as_integer);
     let value = toml::Value::Table(table);
     if format == Some(i64::from(crate::FORMAT_WITH_QEMU_TABLE)) {
-        return Ok(value.try_into::<Format4>()?.into());
+        return value.try_into::<Format4>()?.try_into();
     }
-    Ok(value.try_into::<Format5>()?.into())
+    value.try_into::<Format5>()?.try_into()
+}
+
+/// The hardware as every format before 6 described it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldMachine {
+    model: String,
+    /// Absent from a machine made before topologies were named.
+    topology: Option<String>,
+    /// The node board, which a version 2 machine list named apart from the
+    /// topology.
+    board: Option<String>,
+    #[serde(default)]
+    population: Vec<u32>,
+    nodes: u32,
+    cpus_per_node: u32,
+    processor: Option<String>,
+    memory_per_node: String,
+    console: Option<String>,
+    rtc: Option<String>,
+    #[serde(default)]
+    inputs: BTreeMap<String, String>,
+}
+
+fn old_machine(table: &toml::Table) -> Result<OldMachine> {
+    let machine = table.get("machine").ok_or("no [machine] table")?;
+    Ok(machine.clone().try_into()?)
+}
+
+impl OldMachine {
+    /// The name the last releases have for its topology, and the processor
+    /// that was a topology of its own.
+    fn topology(&self) -> Result<(&str, Option<&'static str>)> {
+        let name = self.topology.as_deref().unwrap_or(&self.model);
+        if let Some((_, reason)) = REMOVED.iter().find(|(old, _)| *old == name) {
+            return Err(format!("topology '{name}' was removed: {reason}").into());
+        }
+        let known = vocabulary::get().topology(name).is_some();
+        let mut renamed = RENAMED.iter().filter(|rename| !known && rename.old == name);
+        let found = renamed.find(|rename| match (rename.board, self.board.as_deref()) {
+            (Some(want), Some(have)) => want == have,
+            (Some(_), None) => false,
+            // The IP53 default: no board stored, or the IP53 board.
+            (None, have) => have.is_none_or(|have| have == "ip53"),
+        });
+        let Some(found) = found else {
+            return Ok((name, None));
+        };
+        if found.processor.is_some() && self.processor.is_some() {
+            return Err(format!(
+                "topology '{name}' was a clock option of {} and the machine names a processor too",
+                found.new
+            )
+            .into());
+        }
+        Ok((found.new, found.processor))
+    }
+
+    fn known(&self) -> Result<Option<&'static Topology>> {
+        Ok(vocabulary::get().topology(self.topology()?.0))
+    }
+
+    /// Whether its files under `state/` now have other names.
+    fn renames_files(&self) -> bool {
+        let known = self.known().ok().flatten();
+        let nodes = self.nodes as usize;
+        known.is_some_and(|known| {
+            let now = |name: &String| renumbered(&known.product, nodes, name);
+            let moves = |name: String| now(&name) != name;
+            let mut names = (0..nodes.min(1024)).map(|node| format!("node{node}"));
+            !known.modules.is_empty() || names.any(moves)
+        })
+    }
+
+    /// What of its description now has another name.
+    fn changes(&self) -> Result<Vec<String>> {
+        let mut notes = vec![];
+        let name = self.topology.as_deref().unwrap_or(&self.model);
+        if let Some(now) = self.known()?.filter(|now| now.product != name) {
+            let listed = match now.modules.is_empty() {
+                true => "",
+                false => ", with its modules listed and its files under state/ named by module",
+            };
+            notes.push(format!("topology {name} is now {}{listed}", now.product));
+        }
+        for old in self.inputs.keys() {
+            let new = current_input(old)?;
+            if new != *old {
+                notes.push(format!("input {old} is now {new}"));
+            }
+        }
+        Ok(notes)
+    }
+
+    fn current(self) -> Result<Machine> {
+        let (name, clock) = self.topology()?;
+        let known = vocabulary::get().topology(name);
+        let product = known.map_or(name, |known| &known.product).to_string();
+        let own = known.and_then(|known| known.processor.as_deref());
+        let processor = self.processor.clone();
+        let processor = processor.or(clock.or(own).map(str::to_string));
+        let population = match self.population.is_empty() {
+            true => vec![self.cpus_per_node; self.nodes.min(1024) as usize],
+            false => self.population,
+        };
+        let mut nodes = population;
+        let mut modules = known.map_or(vec![], |known| known.modules.clone());
+        if !modules.is_empty() {
+            let mut boards = std::mem::take(&mut nodes).into_iter();
+            for board in modules.iter_mut().flat_map(|module| &mut module.nodes) {
+                *board = boards
+                    .next()
+                    .ok_or("it has fewer node boards than its topology")?;
+            }
+        }
+        let mut inputs = BTreeMap::new();
+        for (name, value) in self.inputs {
+            let value = match name.as_str() {
+                "dip-switches" => current_switches(&value, self.nodes),
+                _ => value,
+            };
+            inputs.insert(current_input(&name)?, value);
+        }
+        Ok(Machine {
+            product,
+            nodes,
+            modules,
+            cables: known.map_or(vec![], |known| known.cables.clone()),
+            processor,
+            memory_per_node: self.memory_per_node,
+            console: self.console,
+            rtc: self.rtc,
+            inputs,
+        })
+    }
 }
 
 /// A format 5 machine.toml, which held the whole machine.
@@ -402,7 +473,7 @@ fn file_from_table(table: toml::Table) -> Result<MachineFile> {
 pub(crate) struct Format5 {
     #[serde(rename = "format")]
     _format: u32,
-    machine: Machine,
+    machine: OldMachine,
     identity: Option<Identity>,
     #[serde(default)]
     network: Network,
@@ -433,7 +504,7 @@ struct Format5Engine {
 pub(crate) struct Format4 {
     #[serde(rename = "format")]
     _format: u32,
-    machine: Machine,
+    machine: OldMachine,
     identity: Option<Identity>,
     #[serde(default)]
     network: Network,
@@ -454,8 +525,10 @@ struct Format4Qemu {
     extra_args: Vec<String>,
 }
 
-impl From<Format4> for MachineFile {
-    fn from(old: Format4) -> Self {
+impl TryFrom<Format4> for MachineFile {
+    type Error = crate::Error;
+
+    fn try_from(old: Format4) -> Result<Self> {
         Format5 {
             _format: old._format,
             machine: old.machine,
@@ -472,23 +545,27 @@ impl From<Format4> for MachineFile {
                 private: EngineChoice::qemu(&old.qemu.extra_args).private,
             },
         }
-        .into()
+        .try_into()
     }
 }
 
-impl From<Format5> for MachineFile {
-    fn from(old: Format5) -> Self {
-        let mut machine = old.machine;
-        if let Some(value) = machine.inputs.get_mut("dip-switches") {
-            *value = current_switches(value, machine.nodes);
-        }
+impl TryFrom<Format5> for MachineFile {
+    type Error = crate::Error;
+
+    fn try_from(old: Format5) -> Result<Self> {
         let mut pipe = old.pipe;
         if old.engine.id == "iris" && pipe.is_empty() {
-            pipe.extend(iris_board(&machine.model));
+            pipe.extend(iris_board(&old.machine.model));
         }
-        Self {
+        // The slots of an Origin 200 of two modules were named by module.
+        for pipe in &mut pipe {
+            if let Some(slot) = pipe.slot.strip_prefix("m0-") {
+                pipe.slot = slot.to_owned();
+            }
+        }
+        Ok(Self {
             format: crate::MACHINE_FORMAT,
-            machine,
+            machine: old.machine.current()?,
             identity: old.identity,
             network: old.network,
             pipe,
@@ -504,7 +581,7 @@ impl From<Format5> for MachineFile {
                 private: old.engine.private,
                 others: Default::default(),
             },
-        }
+        })
     }
 }
 
@@ -568,21 +645,18 @@ pub(crate) fn check_readable(text: &str, dir: &Path) -> Result<()> {
         )
         .into());
     }
-    // An unreleased build kept the emu-id as `[identity] serial`, which is
-    // the system serial as text now.
-    let serial = table.get("identity").and_then(|i| i.get("serial"));
-    if serial.is_some_and(toml::Value::is_integer) {
-        return Err(format!(
-            "{path} has the emu-id as [identity] serial, as an unreleased build wrote it; upgrade \
-             it once with origami config upgrade -m {dir}"
+    if let Some(machine) = old_machine(&table).ok().filter(OldMachine::renames_files) {
+        return Err(Kinded::new(
+            Kind::NeedsUpgrade,
+            format!(
+                "{path} says {}, and the files of such a machine now have other names; upgrade \
+                 it once with origami config upgrade -m {dir}",
+                machine.topology.unwrap_or(machine.model)
+            ),
         )
         .into());
     }
     Ok(())
-}
-
-fn replace_file(dir: &Path, file: &MachineFile) -> Result<()> {
-    crate::write_machine(dir, file)
 }
 
 /// A topology the description renamed. `board` is the node board a version 2
@@ -615,8 +689,7 @@ const fn clock(old: &'static str, new: &'static str, processor: &'static str) ->
     }
 }
 
-/// Topologies the description renamed, each applied once the description no
-/// longer lists the old name. Version 3 gives each node board its own
+/// Topologies the description renamed before their names were released. Version 3 gives each node board its own
 /// topology, so a name that several boards fit is matched by the board the
 /// machine stored, the IP53 one where it stored none.
 const RENAMED: &[Rename] = &[
@@ -696,12 +769,6 @@ const RENAMED: &[Rename] = &[
     ),
 ];
 
-/// The topologies the rename table moves machines to, for a check against a
-/// machine list.
-pub fn renamed_to() -> impl Iterator<Item = &'static str> {
-    RENAMED.iter().map(|rename| rename.new)
-}
-
 /// Topologies removed with nothing in their place, and why.
 const REMOVED: &[(&str, &str)] = &[
     (
@@ -775,103 +842,30 @@ fn current_input(name: &str) -> Result<String> {
     Ok(unpart.unwrap_or(name).to_string())
 }
 
-/// What a topology `engine` does not have became, for a message.
-pub(crate) fn unlisted_topology(engine: &str, name: &str) -> String {
-    let now: Vec<_> = RENAMED
-        .iter()
-        .filter(|rename| rename.old == name)
-        .map(|rename| format!("'{}'", rename.new))
-        .collect();
-    if !now.is_empty() {
-        return format!(
-            "topology '{name}' is {} in this QEMU; upgrade the machine once with origami config upgrade",
-            if now.len() == 1 {
-                format!("now {}", now[0])
-            } else {
-                format!("now one of {}", now.join(", "))
-            }
-        );
-    }
-    match REMOVED.iter().find(|(old, _)| *old == name) {
-        Some((_, reason)) => format!("topology '{name}' was removed: {reason}"),
-        None => format!("{engine} has no topology '{name}'"),
-    }
-}
-
-/// The topology, and the processor module for a clock topology, the
-/// description now names for a machine's stored `name`, the `board` a version 2
-/// machine stored and its `population`. A topology it still lists is
-/// unchanged; a removed one is refused with the reason.
-pub(crate) fn current_topology<'a>(
+/// The machine in `table`, of a format that names its graphics with one word,
+/// and what changes for the guest.
+fn upgrade_graphics(
     machines: &Description,
-    name: &'a str,
-    board: Option<&str>,
-    population: &[u32],
-) -> Result<(&'a str, Option<&'static str>)> {
-    if let Some((_, reason)) = REMOVED.iter().find(|(old, _)| *old == name) {
-        return Err(format!("topology '{name}' was removed: {reason}").into());
-    }
-    let listed = |name: &str| machines.topology(name).is_some();
-    if listed(name) {
-        return Ok((name, None));
-    }
-    let Some(found) = RENAMED
-        .iter()
-        .filter(|rename| rename.old == name && listed(rename.new))
-        .find(|rename| match (rename.board, board) {
-            (Some(want), Some(have)) => want == have,
-            (Some(_), None) => false,
-            // The IP53 default: no board stored, or the IP53 board.
-            (None, have) => have.is_none_or(|have| have == "ip53"),
-        })
-    else {
-        return Ok((name, None));
-    };
-    // A one-processor Tezro is the IP53 board with a single CPU; the topology
-    // that fits two or four is tezro-ip53.
-    if found.new == "tezro-ip53" && population == [1] {
-        return Ok(("tezro-one-processor", None));
-    }
-    Ok((found.new, found.processor))
-}
-
-/// Replace the machine's `graphics` value in `table` with its pipes and
-/// rename its topology where the description did, then mark `table` current.
-/// Returns what changes for the guest.
-fn upgrade_graphics(machines: &Description, table: &mut toml::Table) -> Result<Vec<String>> {
-    let machine = table
-        .get_mut("machine")
-        .and_then(toml::Value::as_table_mut)
-        .ok_or("no [machine] table")?;
-    let graphics = match machine.remove("graphics") {
+    mut table: toml::Table,
+) -> Result<(MachineFile, Vec<String>)> {
+    let machine = table.get_mut("machine").and_then(toml::Value::as_table_mut);
+    let graphics = match machine.ok_or("no [machine] table")?.remove("graphics") {
         Some(value) => value
             .as_str()
             .ok_or("graphics is not a string")?
             .to_string(),
         None => "none".into(),
     };
-    let mut notes = renew(machines, machine)?;
-    let topology = machine
-        .get("topology")
-        .and_then(toml::Value::as_str)
-        .ok_or("no machine topology")?
-        .to_string();
-    let nodes = machine
-        .get("nodes")
-        .and_then(toml::Value::as_integer)
-        .and_then(|nodes| u32::try_from(nodes).ok())
-        .ok_or("no machine node count")?;
-    machine.insert("topology".into(), topology.clone().into());
-    let (pipes, note) = crate::graphics::from_legacy(machines, &topology, nodes, &graphics)?;
-    if !pipes.is_empty() {
-        table.insert("pipe".into(), toml::Value::try_from(pipes)?);
-    }
-    table.insert(
-        "format".into(),
-        i64::from(crate::FORMAT_WITH_QEMU_TABLE).into(),
-    );
+    let old = old_machine(&table)?;
+    let mut notes = old.changes()?;
+    let format = i64::from(crate::FORMAT_WITH_QEMU_TABLE);
+    table.insert("format".into(), format.into());
+    let mut file = file_from_table(table)?;
+    let build = machines.build(&file.machine)?;
+    let (pipes, note) = crate::graphics::from_legacy(&build, old.topology()?.0, &graphics)?;
+    file.pipe = pipes;
     notes.extend(note.map(String::from));
-    Ok(notes)
+    Ok((file, notes))
 }
 
 /// The current machine file for format 1 `text`, its boot PROM and what
@@ -928,8 +922,8 @@ fn convert(
             .map(|(key, value)| (key.strip_prefix("fuel-").unwrap_or(&key).into(), value))
             .collect();
     }
-    let notes = upgrade_graphics(machines, &mut table)?;
-    Ok((file_from_table(table)?, prom, notes))
+    let (file, notes) = upgrade_graphics(machines, table)?;
+    Ok((file, prom, notes))
 }
 
 /// Where format 1 kept the contents of storage item `name`.
@@ -961,11 +955,10 @@ fn install(
 ) -> Result<()> {
     crate::settings::validate(machines, build, &file.machine.inputs)?;
     let state = dir.join("state");
-    let raw = |root: &Path, name: &str| root.join(format!("{name}.raw"));
     // Format 1 kept NVRAM under the name QEMU now uses. Only a file of the
     // item's size can stay; replacing another would lose what it holds.
     for item in &build.stores {
-        let target = raw(&state, &item.name);
+        let target = state.join(item.file());
         if fs::metadata(&target).is_ok_and(|m| m.len() != item.size) {
             return Err(format!(
                 "{} is not {} bytes; move it aside to upgrade",
@@ -983,7 +976,7 @@ fn install(
             .create_stores(build, init.boot_prom, init.io_prom, &staging)?;
         let mut moves = vec![];
         for item in &build.stores {
-            let (fresh, target) = (raw(&staging, &item.name), raw(&state, &item.name));
+            let (fresh, target) = (staging.join(item.file()), state.join(item.file()));
             // A file of another size is not this item's contents.
             match old_state(dir, &item.name)
                 .into_iter()
@@ -1005,4 +998,57 @@ fn install(
     })();
     let _ = fs::remove_dir_all(&staging);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_origin_3900_keeps_what_each_brick_held() {
+        let machines = crate::test_machines();
+        for (name, bricks) in [("origin3900-12cx", 12), ("origin3900-32cx", 32)] {
+            let nodes = bricks * 4;
+            let root = tempfile::tempdir().unwrap();
+            let (dir, state) = (root.path(), root.path().join("state"));
+            fs::create_dir(&state).unwrap();
+            let old = format!(
+                "format = 5\n[machine]\nmodel = \"origin3900\"\ntopology = \"{name}\"\n\
+                 nodes = {nodes}\ncpus_per_node = 4\nmemory_per_node = \"2048MiB\"\n\
+                 [[port]]\nname = \"l1_node8\"\nsocket = \"tcp:127.0.0.1:0\"\nprotocol = \"raw\"\n\
+                 [engine]\nid = \"qemu\"\n"
+            );
+            fs::write(dir.join("machine.toml"), old).unwrap();
+            let id = format!("origin3900.{nodes}x4").parse().unwrap();
+            let build = machines.configuration(&id).unwrap();
+            for store in &build.stores {
+                let path = state.join(format!("{}.raw", store.name));
+                fs::write(&path, &store.name).unwrap();
+                let file = fs::File::options().write(true).open(&path).unwrap();
+                file.set_len(store.size).unwrap();
+            }
+            let error = crate::read_machine(dir).unwrap_err().to_string();
+            assert!(error.contains("origami config upgrade"), "{error}");
+
+            let stores = crate::test_support::ZeroStores { fail: false };
+            let notes = upgrade(&stores, dir, &machines, None, None)
+                .unwrap()
+                .unwrap();
+            assert!(
+                notes.last().unwrap().contains("would not find"),
+                "{notes:?}"
+            );
+            // The third brick by text is the eleventh by number.
+            for (had, now) in [(4, 4), (8, 40), (15, 47)] {
+                let bytes = fs::read(state.join(format!("node{now}-flash.raw"))).unwrap();
+                assert!(
+                    bytes.starts_with(format!("node{had}-flash\0").as_bytes()),
+                    "{had}"
+                );
+            }
+            let file = crate::read_machine(dir).unwrap();
+            assert_eq!(file.port[0].name, "l1_node40");
+            assert_eq!(file.machine.nodes.len(), nodes);
+        }
+    }
 }

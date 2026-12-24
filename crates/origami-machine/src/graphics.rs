@@ -6,7 +6,7 @@
 //! setting resolved, and each stored pipe becomes one `-device`.
 
 use crate::describe::Problem;
-use crate::{Description, Result};
+use crate::{Build, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -34,22 +34,18 @@ pub struct MachineProperties {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Slot {
     pub name: String,
+    /// As [`crate::describe::Store::at`].
+    #[serde(default)]
+    pub at: Option<String>,
     pub description: String,
     /// The `-device` properties that put a pipe here.
     pub placement: Vec<Property>,
     /// The pipe the machine fits when it is given no graphics device.
     pub default: Option<DefaultPipe>,
     pub changeable: bool,
-    pub requires: Option<Requirement>,
     pub families: Vec<Family>,
     #[serde(default)]
     pub refusals: Vec<Refusal>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Requirement {
-    #[serde(rename = "min-nodes")]
-    pub min_nodes: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -135,19 +131,10 @@ pub struct Request<'a> {
     pub pipes: Option<u32>,
 }
 
-/// The graphics record of `topology`; None where it has no graphics slot.
-pub fn record<'a>(machines: &'a Description, topology: &str) -> Option<&'a Graphics> {
-    machines
-        .topologies
-        .iter()
-        .find(|t| t.name == topology)
-        .and_then(|t| t.graphics.as_ref())
-}
-
 /// The `DEVICE.PROPERTY` of each kind of board in `pipes` that can draw on
 /// the host GPU, once per device type, as `-global` takes it.
-pub fn host_gpu_properties(machines: &Description, topology: &str, pipes: &[Pipe]) -> Vec<String> {
-    let Some(graphics) = record(machines, topology) else {
+pub fn host_gpu_properties(build: &Build, pipes: &[Pipe]) -> Vec<String> {
+    let Some(graphics) = &build.graphics else {
         return vec![];
     };
     let found: std::collections::BTreeSet<String> = pipes
@@ -163,16 +150,6 @@ pub fn host_gpu_properties(machines: &Description, topology: &str, pipes: &[Pipe
         })
         .collect();
     found.into_iter().collect()
-}
-
-/// The slots a machine of `nodes` nodes has.
-pub fn slots(graphics: &Graphics, nodes: u32) -> impl Iterator<Item = &Slot> {
-    graphics.slots.iter().filter(move |slot| {
-        slot.requires
-            .as_ref()
-            .and_then(|r| r.min_nodes)
-            .is_none_or(|min| nodes >= min)
-    })
 }
 
 /// SGI's name for a board, or the engine's own for one not in the vocabulary.
@@ -223,32 +200,26 @@ impl Slot {
     }
 }
 
-/// The family of `product` wherever the description offers it.
-fn family_of<'a>(machines: &'a Description, product: &str) -> Option<&'a str> {
-    machines
-        .topologies
-        .iter()
-        .filter_map(|t| t.graphics.as_ref())
-        .flat_map(|g| &g.slots)
-        .find_map(|slot| slot.offer(product))
-        .map(|(family, _)| family.family.as_str())
+/// The family `product` is of, whether or not the machine takes it.
+fn family_of(product: &str) -> Option<&'static str> {
+    let known = &crate::vocabulary::get().graphics;
+    let board = known.iter().find(|g| g.board == product)?;
+    Some(&board.family)
 }
 
-fn slot_names(graphics: &Graphics, nodes: u32) -> String {
-    slots(graphics, nodes)
+fn slot_names(graphics: &Graphics) -> String {
+    graphics
+        .slots
+        .iter()
         .map(|s| s.name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 /// The pipes `request` selects on `topology` with `nodes` nodes.
-pub fn select(
-    machines: &Description,
-    topology: &str,
-    nodes: u32,
-    request: &Request<'_>,
-) -> Result<Vec<Pipe>> {
-    let mut pipes = select_first(machines, topology, nodes, request)?;
+pub fn select(build: &Build, request: &Request<'_>) -> Result<Vec<Pipe>> {
+    let topology = &build.product;
+    let mut pipes = select_first(build, request)?;
     let Some(count) = request.pipes else {
         return Ok(pipes);
     };
@@ -258,8 +229,10 @@ pub fn select(
     let Some(first) = pipes.first().cloned() else {
         return Err("--graphics-pipes needs a pipe; --graphics none has none".into());
     };
-    let graphics =
-        record(machines, topology).ok_or_else(|| format!("{topology} has no graphics slots"))?;
+    let graphics = build
+        .graphics
+        .as_ref()
+        .ok_or_else(|| format!("{topology} has no graphics slots"))?;
     if count > graphics.max_pipes {
         return Err(format!(
             "{topology} takes at most {} graphics pipe(s)",
@@ -267,7 +240,7 @@ pub fn select(
         )
         .into());
     }
-    for slot in slots(graphics, nodes) {
+    for slot in graphics.slots.iter() {
         if pipes.len() == count as usize {
             break;
         }
@@ -275,8 +248,7 @@ pub fn select(
             continue;
         }
         pipes.push(resolve(
-            machines,
-            topology,
+            build,
             slot,
             &first.product,
             Some(first.settings.clone()),
@@ -284,42 +256,20 @@ pub fn select(
         )?);
     }
     if pipes.len() < count as usize {
-        let wanted = nodes_for_pipes(graphics, count);
-        return Err(if wanted > nodes {
-            format!(
-                "{topology} with {nodes} node(s) takes {} graphics pipe(s); {count} need {wanted} nodes",
-                pipes.len()
-            )
-        } else {
-            format!(
-                "{topology} takes {} graphics pipe(s) of {}, not {count}",
-                pipes.len(),
-                first.product
-            )
-        }
+        return Err(format!(
+            "{topology} with {} takes {} graphics pipe(s) of {}, not {count}",
+            crate::listing::plural(build.nodes, "node"),
+            pipes.len(),
+            first.product
+        )
         .into());
     }
     Ok(pipes)
 }
 
-/// The nodes a machine needs to fit its first `count` slots.
-pub fn nodes_for_pipes(graphics: &Graphics, count: u32) -> u32 {
-    graphics
-        .slots
-        .iter()
-        .take(count as usize)
-        .filter_map(|slot| slot.requires.as_ref()?.min_nodes)
-        .max()
-        .unwrap_or(1)
-}
-
-fn select_first(
-    machines: &Description,
-    topology: &str,
-    nodes: u32,
-    request: &Request<'_>,
-) -> Result<Vec<Pipe>> {
-    let Some(graphics) = record(machines, topology) else {
+fn select_first(build: &Build, request: &Request<'_>) -> Result<Vec<Pipe>> {
+    let topology = &build.product;
+    let Some(graphics) = &build.graphics else {
         if request.product.is_none_or(|p| p == "none")
             && request.slot.is_none()
             && request.settings.is_empty()
@@ -332,19 +282,21 @@ fn select_first(
         if request.slot.is_some() || !request.settings.is_empty() {
             return Err("--graphics none takes no slot or settings".into());
         }
-        return headless(topology, graphics);
+        return headless(&build.product, graphics);
     }
     let slot = match (request.slot, request.product) {
-        (Some(name), _) => slots(graphics, nodes)
+        (Some(name), _) => graphics
+            .slots
+            .iter()
             .find(|s| s.name == name)
             .ok_or_else(|| {
                 format!(
                     "{topology} has no graphics slot {name}; its slots are {}",
-                    slot_names(graphics, nodes)
+                    slot_names(graphics)
                 )
             })?,
         (None, product) => {
-            let default = slots(graphics, nodes).find(|s| s.default.is_some());
+            let default = graphics.slots.iter().find(|s| s.default.is_some());
             match product {
                 None => match default {
                     Some(slot) => slot,
@@ -358,10 +310,8 @@ fn select_first(
                 },
                 Some(product) => default
                     .filter(|s| s.offer(product).is_some())
-                    .or_else(|| slots(graphics, nodes).find(|s| s.offer(product).is_some()))
-                    .ok_or_else(|| {
-                        refused_everywhere(machines, topology, graphics, nodes, product)
-                    })?,
+                    .or_else(|| graphics.slots.iter().find(|s| s.offer(product).is_some()))
+                    .ok_or_else(|| refused_everywhere(build, graphics, product))?,
             }
         }
     };
@@ -387,8 +337,7 @@ fn select_first(
                 .collect()
         });
     Ok(vec![resolve(
-        machines,
-        topology,
+        build,
         slot,
         product,
         base,
@@ -411,15 +360,10 @@ fn headless(topology: &str, graphics: &Graphics) -> Result<Vec<Pipe>> {
 }
 
 /// The error for `product`, which no slot of `topology` offers.
-fn refused_everywhere(
-    machines: &Description,
-    topology: &str,
-    graphics: &Graphics,
-    nodes: u32,
-    product: &str,
-) -> crate::Error {
-    if let Some(family) = family_of(machines, product) {
-        for slot in slots(graphics, nodes) {
+fn refused_everywhere(build: &Build, graphics: &Graphics, product: &str) -> crate::Error {
+    let topology = &build.product;
+    if let Some(family) = family_of(product) {
+        for slot in graphics.slots.iter() {
             if let Some(refusal) = slot.refusal(family, product, &BTreeMap::new()) {
                 return format!(
                     "{topology} does not take {} ({product}) in {}: {}",
@@ -431,7 +375,7 @@ fn refused_everywhere(
             }
         }
     }
-    let mut offered: Vec<&str> = slots(graphics, nodes).flat_map(|s| s.products()).collect();
+    let mut offered: Vec<&str> = graphics.slots.iter().flat_map(|s| s.products()).collect();
     offered.sort();
     offered.dedup();
     format!(
@@ -444,15 +388,15 @@ fn refused_everywhere(
 /// The pipe of `product` in `slot` with `settings` over `base`, or over
 /// the description's defaults when there is no base.
 fn resolve(
-    machines: &Description,
-    topology: &str,
+    build: &Build,
     slot: &Slot,
     product: &str,
     base: Option<BTreeMap<String, String>>,
     settings: &BTreeMap<String, String>,
 ) -> Result<Pipe> {
+    let topology = &build.product;
     let Some((family, offered)) = slot.offer(product) else {
-        if let Some(family) = family_of(machines, product) {
+        if let Some(family) = family_of(product) {
             if let Some(refusal) = slot.refusal(family, product, settings) {
                 return Err(format!(
                     "{topology} does not take {} ({product}) in {}: {}",
@@ -545,32 +489,25 @@ fn values(setting: &Setting) -> String {
 
 /// Check stored `pipes` against the description: each must be one the engine
 /// builds on this topology, with every setting the product has.
-pub fn validate(machines: &Description, topology: &str, nodes: u32, pipes: &[Pipe]) -> Result<()> {
-    match problems(machines, topology, nodes, pipes)
-        .into_iter()
-        .next()
-    {
+pub fn validate(build: &Build, pipes: &[Pipe]) -> Result<()> {
+    match problems(build, pipes).into_iter().next() {
         Some(problem) => Err(problem.message.into()),
         None => Ok(()),
     }
 }
 
 /// Every reason the engine does not build `pipes` on this topology.
-pub(crate) fn problems(
-    machines: &Description,
-    topology: &str,
-    nodes: u32,
-    pipes: &[Pipe],
-) -> Vec<Problem> {
+pub(crate) fn problems(build: &Build, pipes: &[Pipe]) -> Vec<Problem> {
+    let topology = &build.product;
     let whole = |message: String| vec![Problem::new("graphics", "graphics", message)];
-    let Some(graphics) = record(machines, topology) else {
+    let Some(graphics) = &build.graphics else {
         return match pipes.first() {
             Some(_) => whole(format!("{topology} has no graphics slots")),
             None => vec![],
         };
     };
     if pipes.is_empty() {
-        return match headless(topology, graphics) {
+        return match headless(&build.product, graphics) {
             Ok(_) => vec![],
             Err(error) => whole(error.to_string()),
         };
@@ -586,7 +523,7 @@ pub(crate) fn problems(
         let checked = if pipes[..index].iter().any(|p| p.slot == pipe.slot) {
             Err(format!("two graphics pipes in {}", pipe.slot).into())
         } else {
-            check_pipe(machines, topology, nodes, pipe)
+            check_pipe(build, pipe)
         };
         if let Err(error) = checked {
             let part = format!("graphics/{}", pipe.slot);
@@ -596,14 +533,14 @@ pub(crate) fn problems(
     problems
 }
 
-fn check_pipe(machines: &Description, topology: &str, nodes: u32, pipe: &Pipe) -> Result<()> {
+fn check_pipe(build: &Build, pipe: &Pipe) -> Result<()> {
     let request = Request {
         product: Some(&pipe.product),
         slot: Some(&pipe.slot),
         settings: pipe.settings.clone(),
         pipes: None,
     };
-    let resolved = select(machines, topology, nodes, &request)?;
+    let resolved = select(build, &request)?;
     if let Some(resolved) = resolved.first().filter(|r| *r != pipe) {
         let names: Vec<_> = resolved.settings.keys().map(String::as_str).collect();
         return Err(format!(
@@ -628,11 +565,11 @@ pub struct Head {
 /// The heads of `pipes`, pipe by pipe. A pipe has one head per channel of
 /// its display generator, which the engine gives in the description of the
 /// `display` value ("DG5-2, 2 channels"), and one head without one.
-pub fn heads(machines: &Description, topology: &str, pipes: &[Pipe]) -> Vec<Head> {
+pub fn heads(build: &Build, pipes: &[Pipe]) -> Vec<Head> {
     pipes
         .iter()
         .flat_map(|pipe| {
-            (0..channels(machines, topology, pipe)).map(|head| Head {
+            (0..channels(build, pipe)).map(|head| Head {
                 slot: pipe.slot.clone(),
                 head,
             })
@@ -640,8 +577,10 @@ pub fn heads(machines: &Description, topology: &str, pipes: &[Pipe]) -> Vec<Head
         .collect()
 }
 
-pub fn channels(machines: &Description, topology: &str, pipe: &Pipe) -> u32 {
-    let setting = record(machines, topology)
+pub fn channels(build: &Build, pipe: &Pipe) -> u32 {
+    let setting = build
+        .graphics
+        .as_ref()
         .and_then(|g| g.slots.iter().find(|s| s.name == pipe.slot))
         .and_then(|s| s.offer(&pipe.product))
         .and_then(|(_, p)| p.settings.iter().find(|s| s.name == "display"));
@@ -659,13 +598,8 @@ pub fn channels(machines: &Description, topology: &str, pipe: &Pipe) -> u32 {
 
 /// Refuse changing `old` pipes to `new` where the description says the slot
 /// or setting cannot change between boots.
-pub fn check_change(
-    machines: &Description,
-    topology: &str,
-    old: &[Pipe],
-    new: &[Pipe],
-) -> Result<()> {
-    let Some(graphics) = record(machines, topology) else {
+pub fn check_change(build: &Build, old: &[Pipe], new: &[Pipe]) -> Result<()> {
+    let Some(graphics) = &build.graphics else {
         return Ok(());
     };
     let refuse = |what: String| -> Result<()> {
@@ -706,14 +640,16 @@ pub fn describe(pipe: &Pipe) -> String {
 }
 
 /// What `show` prints for a machine's graphics.
-pub fn show_lines(machines: &Description, topology: &str, pipes: &[Pipe]) -> Vec<String> {
+pub fn show_lines(build: &Build, pipes: &[Pipe]) -> Vec<String> {
     if pipes.is_empty() {
         return vec!["graphics: none".into()];
     }
     let mut lines = vec![];
     for pipe in pipes {
-        let slot =
-            record(machines, topology).and_then(|g| g.slots.iter().find(|s| s.name == pipe.slot));
+        let slot = build
+            .graphics
+            .as_ref()
+            .and_then(|g| g.slots.iter().find(|s| s.name == pipe.slot));
         let mut line = format!("graphics: {}", describe(pipe));
         if let Some(slot) = slot {
             line.push_str(&format!(", {}", slot.description));
@@ -739,16 +675,13 @@ pub fn show_lines(machines: &Description, topology: &str, pipes: &[Pipe]) -> Vec
 /// for its guest, following the upgrade table of the graphics pipes
 /// design. Settings not named take the slot's description defaults.
 pub fn from_legacy(
-    machines: &Description,
+    build: &Build,
     topology: &str,
-    nodes: u32,
     graphics: &str,
 ) -> Result<(Vec<Pipe>, Option<&'static str>)> {
     let pick = |product: Option<&str>, slot: Option<&str>| {
         select(
-            machines,
-            topology,
-            nodes,
+            build,
             &Request {
                 product,
                 slot,
@@ -758,7 +691,9 @@ pub fn from_legacy(
         )
     };
     let infinite_reality = |slot: &str| -> Result<(Vec<Pipe>, Option<&'static str>)> {
-        let reason = record(machines, topology)
+        let reason = build
+            .graphics
+            .as_ref()
             .and_then(|g| g.slots.iter().find(|s| s.name == slot))
             .and_then(|s| s.refusals.iter().find(|r| r.family == "kona"))
             .map_or_else(String::new, |r| format!(": {}", r.reason));
@@ -775,7 +710,7 @@ pub fn from_legacy(
         (_, "none") => (vec![], None),
         ("origin200", "rad4") => (pick(Some("rad4"), Some("pci-5"))?, None),
         ("origin200-dual", "rad4") => (
-            pick(Some("rad4"), Some("m0-pci-5"))?,
+            pick(Some("rad4"), Some("pci-5"))?,
             Some("the RAD4 moves from module 1's PCI bus to module 0's, device 5"),
         ),
         ("origin200-gigachannel", "si" | "esi") => (
@@ -828,10 +763,20 @@ mod tests {
         }
     }
 
+    /// The standard machine `product` is with `nodes` node boards, or the one
+    /// a released topology of that name was.
+    fn build(product: &str, nodes: usize) -> Build {
+        let known = crate::vocabulary::get().topology(product);
+        let product = known.map_or(product, |known| &known.product);
+        let listed = known.is_some_and(|known| !known.modules.is_empty());
+        let builds = crate::test_machines().builds.into_iter();
+        let mut builds = builds.filter(|b| b.product == product && b.listed == listed);
+        builds.find(|b| b.nodes as usize == nodes).unwrap()
+    }
+
     #[test]
     fn the_catalogue_record_gives_slots_defaults_and_reasons() {
-        let machines = crate::test_machines();
-        let onyx2 = record(&machines, "onyx2-deskside").unwrap();
+        let onyx2 = build("onyx2-deskside", 2).graphics.unwrap();
         assert!(!onyx2.headless);
         assert!(onyx2
             .headless_refused
@@ -852,16 +797,17 @@ mod tests {
         assert_eq!(values(rm_count), "1, 2");
         assert!(ir2.settings.iter().all(|s| !s.changeable));
         // Slots past the first node board need a second.
-        let rack = record(&machines, "origin2000-rack").unwrap();
-        assert!(slots(rack, 1).all(|s| s.name != "io7"));
-        assert!(slots(rack, 2).any(|s| s.name == "io7"));
-        assert!(record(&machines, "origin300").is_none());
+        let has_io7 = |nodes| {
+            let graphics = build("onyx2-rack", nodes).graphics.unwrap();
+            graphics.slots.iter().any(|slot| slot.name == "io7")
+        };
+        assert!(!has_io7(1) && has_io7(2));
+        assert!(build("origin300", 1).graphics.is_none());
     }
 
     #[test]
     fn selection_takes_the_catalogue_default_and_quotes_its_refusals() {
-        let machines = crate::test_machines();
-        let select = |topology: &str, nodes, r: Request<'_>| select(&machines, topology, nodes, &r);
+        let select = |product: &str, nodes, r: Request<'_>| select(&build(product, nodes), &r);
 
         let pipes = select("onyx2-deskside", 2, request(None, None, &[])).unwrap();
         assert_eq!(pipes[0].product, "ir2");
@@ -885,9 +831,10 @@ mod tests {
         let pipes = select("origin2000-rack", 4, request(Some("si"), Some("io3"), &[])).unwrap();
         assert_eq!(pipes[0].slot, "io3");
 
-        for (topology, r, expected) in [
+        for (product, nodes, r, expected) in [
             (
                 "onyx2-deskside",
+                2,
                 request(Some("ir2"), None, &[("rm-count", "4")]),
                 "onyx2-deskside does not take InfiniteReality2 (ir2) with rm-count=4 in io4: \
                  a pipe with no Ktown is an Onyx2 deskside pipe, which holds at most two raster \
@@ -895,57 +842,63 @@ mod tests {
             ),
             (
                 "onyx2-deskside",
+                2,
                 request(Some("ir3"), None, &[]),
                 "onyx2-deskside does not take InfiniteReality3 (ir3) in io4: no manual or \
                  capture places an InfiniteReality3 in an Onyx2 deskside",
             ),
             (
                 "octane",
+                1,
                 request(Some("v12"), None, &[]),
                 "octane does not take VPro V12 (v12) in widget-11: VPro V12 needs Crossbow 1.4",
             ),
             (
                 "fuel",
+                1,
                 request(Some("none"), None, &[]),
                 "fuel is not offered without graphics: every Fuel has its VPro graphics slot",
             ),
             (
                 "octane2",
+                1,
                 request(Some("v8"), None, &[]),
                 "octane2 offers no graphics product v8",
             ),
             (
                 "origin2000-rack",
+                4,
                 request(Some("si"), Some("io1"), &[]),
                 "has no graphics slot io1",
             ),
             (
                 "onyx2-rack",
+                2,
                 request(Some("ir3"), None, &[("display", "dg5-4")]),
                 "choose dg5-2, dg5-8",
             ),
             (
                 "origin300",
+                1,
                 request(Some("si"), None, &[]),
                 "origin300 has no graphics slots",
             ),
         ] {
-            let error = select(topology, 4, r).unwrap_err().to_string();
-            assert!(error.contains(expected), "{topology}: {error}");
+            let error = select(product, nodes, r).unwrap_err().to_string();
+            assert!(error.contains(expected), "{product}: {error}");
         }
     }
 
     #[test]
     fn several_pipes_fill_the_slots_in_catalogue_order() {
-        let machines = crate::test_machines();
-        let pipes_of = |topology: &str, nodes, count| {
+        let pipes_of = |product: &str, nodes, count| {
             let request = Request {
                 pipes: Some(count),
                 ..Default::default()
             };
-            select(&machines, topology, nodes, &request)
+            select(&build(product, nodes), &request)
         };
-        let pipes = pipes_of("onyx3400-ir", 4, 4).unwrap();
+        let pipes = pipes_of("onyx3400", 4, 4).unwrap();
         let slots: Vec<_> = pipes.iter().map(|p| p.slot.as_str()).collect();
         assert_eq!(
             slots,
@@ -958,44 +911,41 @@ mod tests {
         );
         // Every pipe is the first one's product with its settings.
         assert!(pipes.iter().all(|p| p.settings == pipes[0].settings));
-        assert_eq!(pipes_of("onyx3400-ir", 4, 1).unwrap().len(), 1);
+        assert_eq!(pipes_of("onyx3400", 4, 1).unwrap().len(), 1);
 
         // An Onyx2 rack's second pipe sits on its second node board.
         let error = pipes_of("onyx2-rack", 1, 2).unwrap_err().to_string();
-        assert!(error.contains("2 need 2 nodes"), "{error}");
+        assert!(
+            error.contains("onyx2-rack with 1 node takes 1 graphics pipe(s) of ir3, not 2"),
+            "{error}"
+        );
         assert_eq!(pipes_of("onyx2-rack", 2, 2).unwrap()[1].slot, "io7");
-        let rack = record(&machines, "onyx2-rack").unwrap();
-        assert_eq!(nodes_for_pipes(rack, 1), 1);
-        assert_eq!(nodes_for_pipes(rack, 2), 2);
-
-        for (topology, nodes, count, expected) in [
-            ("onyx3400-ir", 4, 5, "at most 4"),
+        for (product, nodes, count, expected) in [
+            ("onyx3400", 4, 5, "at most 4"),
             ("onyx2-rack", 2, 3, "at most 2"),
             ("onyx2-deskside", 2, 2, "at most 1"),
-            ("onyx3400-ir", 4, 0, "at least 1"),
+            ("onyx3400", 4, 0, "at least 1"),
         ] {
-            let error = pipes_of(topology, nodes, count).unwrap_err().to_string();
-            assert!(error.contains(expected), "{topology}: {error}");
+            let error = pipes_of(product, nodes, count).unwrap_err().to_string();
+            assert!(error.contains(expected), "{product}: {error}");
         }
         let none = Request {
             product: Some("none"),
             pipes: Some(2),
             ..Default::default()
         };
-        assert!(select(&machines, "octane", 1, &none).is_err());
+        assert!(select(&build("octane", 1), &none).is_err());
     }
 
     #[test]
     fn a_pipe_has_a_head_for_each_channel_of_its_display_generator() {
-        let machines = crate::test_machines();
         let pipe = |display: &str| {
-            let mut pipe =
-                select(&machines, "onyx3400-ir", 4, &Request::default()).unwrap()[0].clone();
+            let mut pipe = select(&build("onyx3400", 4), &Request::default()).unwrap()[0].clone();
             pipe.settings.insert("display".into(), display.into());
             pipe
         };
         let heads_of = |pipes: &[Pipe]| {
-            heads(&machines, "onyx3400-ir", pipes)
+            heads(&build("onyx3400", 4), pipes)
                 .iter()
                 .map(|h| (h.slot.clone(), h.head))
                 .collect::<Vec<_>>()
@@ -1009,14 +959,13 @@ mod tests {
         );
         assert_eq!(heads_of(&[pipe("dg5-8")]).len(), 8);
         // A board with no display generator setting shows one head.
-        let si = select(&machines, "octane", 1, &Request::default()).unwrap();
-        assert_eq!(heads(&machines, "octane", &si).len(), 1);
-        assert!(heads(&machines, "octane", &[]).is_empty());
+        let si = select(&build("octane", 1), &Request::default()).unwrap();
+        assert_eq!(heads(&build("octane", 1), &si).len(), 1);
+        assert!(heads(&build("octane", 1), &[]).is_empty());
     }
 
     #[test]
     fn upgrades_follow_the_design_table() {
-        let machines = crate::test_machines();
         let pipe = |slot: &str, family: &str, product: &str| {
             (slot.to_string(), family.to_string(), product.to_string())
         };
@@ -1033,7 +982,7 @@ mod tests {
                 "origin200-dual",
                 2,
                 "rad4",
-                Ok(Some(pipe("m0-pci-5", "psitech", "rad4"))),
+                Ok(Some(pipe("pci-5", "psitech", "rad4"))),
             ),
             ("origin200-gigachannel", 1, "none", Ok(None)),
             (
@@ -1125,14 +1074,15 @@ mod tests {
             ),
             ("origin300", 1, "none", Ok(None)),
         ] {
-            let result = from_legacy(&machines, topology, nodes, value);
+            let build = build(topology, nodes);
+            let result = from_legacy(&build, topology, value);
             match (result, expected) {
                 (Ok((pipes, _)), Ok(expected)) => {
                     let got = pipes
                         .first()
                         .map(|p| (p.slot.clone(), p.family.clone(), p.product.clone()));
                     assert_eq!(got, expected, "{topology} {value}");
-                    validate(&machines, topology, nodes, &pipes).unwrap();
+                    validate(&build, &pipes).unwrap();
                 }
                 (Err(error), Err(expected)) => {
                     assert_eq!(error.to_string(), expected, "{topology} {value}")
@@ -1141,8 +1091,12 @@ mod tests {
             }
         }
         // Settings come resolved from the description default.
-        let (pipes, note) =
-            from_legacy(&machines, "onyx2-deskside", 2, "infinite-reality").unwrap();
+        let (pipes, note) = from_legacy(
+            &build("onyx2-deskside", 2),
+            "onyx2-deskside",
+            "infinite-reality",
+        )
+        .unwrap();
         assert_eq!(pipes[0].settings["rm-count"], "2");
         assert_eq!(pipes[0].settings["display"], "dg5-8");
         assert!(note.is_some());
@@ -1150,17 +1104,16 @@ mod tests {
 
     #[test]
     fn graphics_cannot_change_after_create() {
-        let machines = crate::test_machines();
-        let pick = |r: Request<'_>| select(&machines, "onyx2-deskside", 2, &r).unwrap();
+        let pick = |r: Request<'_>| select(&build("onyx2-deskside", 2), &r).unwrap();
         let default = pick(request(None, None, &[]));
         let one_rm = pick(request(Some("ir2"), None, &[("rm-count", "1")]));
         let ir2e = pick(request(Some("ir2e"), None, &[]));
-        assert!(check_change(&machines, "onyx2-deskside", &default, &default).is_ok());
+        assert!(check_change(&build("onyx2-deskside", 2), &default, &default).is_ok());
         for (new, what) in [
             (&one_rm, "rm-count of the pipe in io4"),
             (&ir2e, "the pipe in io4"),
         ] {
-            let error = check_change(&machines, "onyx2-deskside", &default, new)
+            let error = check_change(&build("onyx2-deskside", 2), &default, new)
                 .unwrap_err()
                 .to_string();
             assert_eq!(
@@ -1171,32 +1124,32 @@ mod tests {
                 )
             );
         }
-        let si = select(&machines, "octane", 1, &request(Some("si"), None, &[])).unwrap();
-        assert!(check_change(&machines, "octane", &si, &[]).is_err());
+        let si = select(&build("octane", 1), &request(Some("si"), None, &[])).unwrap();
+        assert!(check_change(&build("octane", 1), &si, &[]).is_err());
     }
 
     #[test]
     fn the_boards_that_draw_on_the_host_gpu_come_from_the_catalogue() {
-        let machines = crate::test_machines();
-        let gpu = |topology: &str, nodes| {
-            let pipes = select(&machines, topology, nodes, &request(None, None, &[])).unwrap();
-            host_gpu_properties(&machines, topology, &pipes)
+        let gpu = |product: &str, nodes| {
+            let build = build(product, nodes);
+            let pipes = select(&build, &request(None, None, &[])).unwrap();
+            host_gpu_properties(&build, &pipes)
         };
         assert_eq!(gpu("onyx2-deskside", 2), ["sgi-kona.x-gpu"]);
         assert_eq!(gpu("fuel", 1), ["sgi-odyssey.x-gpu"]);
         assert_eq!(gpu("octane", 1), ["sgi-mgras.x-gpu"]);
         // RAD4 names no property, and no pipe names none.
-        let rad4 = select(&machines, "origin200", 1, &request(Some("rad4"), None, &[])).unwrap();
-        assert!(host_gpu_properties(&machines, "origin200", &rad4).is_empty());
-        assert!(host_gpu_properties(&machines, "octane", &[]).is_empty());
+        let rad4 = select(&build("origin200", 1), &request(Some("rad4"), None, &[])).unwrap();
+        assert!(host_gpu_properties(&build("origin200", 1), &rad4).is_empty());
+        assert!(host_gpu_properties(&build("octane", 1), &[]).is_empty());
         // Four pipes of one board are one global.
         let four = Request {
             pipes: Some(4),
             ..Default::default()
         };
-        let pipes = select(&machines, "onyx3400-ir", 4, &four).unwrap();
+        let pipes = select(&build("onyx3400", 4), &four).unwrap();
         assert_eq!(
-            host_gpu_properties(&machines, "onyx3400-ir", &pipes),
+            host_gpu_properties(&build("onyx3400", 4), &pipes),
             ["sgi-kona.x-gpu"]
         );
     }

@@ -506,15 +506,18 @@ command needs an offering. A QEMU pin change that alters the machine list theref
 changes the offerings without a frontend edit, and a frontend change that
 needs new machine list data needs the matching QEMU pin.
 
-The CLI reads machine list version 3 only and refuses a QEMU that reports
-another. The Rust tests read `tests/fixtures/sgi-machines.json`, an excerpt of
-the pinned QEMU's own reply: the offerings the tests use, with the record
-fields the CLI reads. Regenerate it whenever the pin moves:
+The CLI reads schema 5, in which QEMU lists its products and modules and
+answers `check-sgi-machine` for one whole machine, and version 3, which the
+pinned release still reports. It refuses any other. The Rust tests read
+`tests/fixtures/describe-mips64.json` and `describe-mips64el.json`, a schema 5
+QEMU's own replies with its answers for the machines the tests use:
 
 ```sh
-tests/fixtures/generate-machines.py "$(cargo xtask runtime)/libexec/origami/qemu-system-mips64" \
-  > tests/fixtures/sgi-machines.json
+tests/fixtures/generate-machines.py QEMU-SYSTEM-MIPS64 > tests/fixtures/describe-mips64.json
 ```
+
+`tests/fixtures/sgi-machines.json` is an excerpt of the pinned release's version 3
+reply. It goes with version 3 when the pin moves.
 
 Anything that needs the full machine list belongs in the runtime contract
 tests below, which query the real QEMU.

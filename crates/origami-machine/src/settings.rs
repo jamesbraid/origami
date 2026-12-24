@@ -320,13 +320,13 @@ pub fn validate(
             if RETIRED.contains(&name) {
                 return Err(format!(
                     "{} no longer takes {name}; `origami config upgrade` removes a saved one",
-                    build.topology
+                    build.product
                 )
                 .into());
             }
             return Err(format!(
                 "{} does not take {name}; it takes {}",
-                build.topology,
+                build.product,
                 match &names(build)[..] {
                     [] => "no settings".into(),
                     names => names.join(", "),
@@ -339,7 +339,7 @@ pub fn validate(
             (Some(slots), Some(slot)) => {
                 return Err(format!(
                     "{name} has no slot {slot} on {}; it has {}",
-                    build.topology,
+                    build.product,
                     slots.keys.join(", ")
                 )
                 .into())
@@ -364,7 +364,7 @@ pub fn validate(
     let given = |name: &str| inputs.keys().any(|key| split(key).0 == name);
     for setting in &build.settings {
         if setting.required && setting.default.is_none() && !given(&setting.name) {
-            return Err(format!("{} requires --set {}=VALUE", build.topology, setting.name).into());
+            return Err(format!("{} requires --set {}=VALUE", build.product, setting.name).into());
         }
     }
     for group in &build.setting_groups {
@@ -377,7 +377,7 @@ pub fn validate(
         if bad {
             return Err(format!(
                 "{} takes {} together{}",
-                build.topology,
+                build.product,
                 group.members.join(", "),
                 match group.rule {
                     Rule::All => ": give every one",

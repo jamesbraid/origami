@@ -19,7 +19,7 @@ pub fn arguments(machines: &Description, build: &Build, file: &MachineFile) -> R
         machine: String::new(),
         devices: vec![],
     };
-    let given = crate::graphics::machine_properties(machines, &build.topology, &file.pipe);
+    let given = crate::graphics::machine_properties(build, &file.pipe);
     for board in &file.board {
         let (slot, product) = machines.option_board(build, board)?;
         match &product.device {

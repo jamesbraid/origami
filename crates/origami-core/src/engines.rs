@@ -162,17 +162,24 @@ impl<'a> View<'a> {
         let Some(problem) = option.problems.iter_mut().find(|p| p.code == "processor") else {
             return;
         };
-        let name = self.file.machine.topology.as_deref().unwrap_or_default();
+        let name = &self.file.machine.product;
         let current = self.current.as_ref().ok().and_then(Option::as_ref);
-        let theirs = current.and_then(|theirs| theirs.topology(name));
-        let (Some(theirs), Some(ours)) = (theirs, machines.topology(name)) else {
+        let theirs = current.and_then(|theirs| theirs.machine(name));
+        let (Some(theirs), Some(ours)) = (theirs, machines.machine(name)) else {
             return;
         };
         let ids = theirs.processors.iter();
         let ids = ids.map(|p| vocabulary::get().processor_id(&p.id, name));
-        let shared: Vec<_> = ids.filter(|id| ours.processor(id).is_some()).collect();
+        let shared: Vec<_> = ids
+            .filter(|id| {
+                let same = |p: &origami_machine::describe::ProcessorOption| {
+                    vocabulary::get().processor_id(&p.id, name) == *id
+                };
+                ours.processors.iter().any(same)
+            })
+            .collect();
         if !shared.is_empty() {
-            let product = &self.file.machine.model;
+            let product = &self.file.machine.product;
             let how = match vocabulary::get().replaceable_processor(product) {
                 true => ", which config set --processor fits",
                 false => "",
@@ -284,6 +291,10 @@ impl<'a> View<'a> {
         let missing = stores::missing(self.dir.path(), build);
         for store in &missing {
             let part = format!("store/{}", store.name);
+            if let Err(error) = stores::under_other_name(self.dir.path(), store) {
+                option.problems.push(Problem::new("state", &part, error));
+                continue;
+            }
             let had = |(_, theirs): &(&Arc<Description>, Build)| {
                 theirs.stores.iter().any(|s| s.name == store.name)
             };

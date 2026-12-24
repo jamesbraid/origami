@@ -132,18 +132,15 @@ fn quote_str(text: &str) -> String {
     toml::Value::String(text.into()).to_string()
 }
 
+/// The PROM iris runs, or none for the one built into it. It takes a PROM of
+/// up to 8 MiB, so not the whole flash of an IP35 node board.
 fn find_prom(dir: &Path) -> Option<PathBuf> {
-    for rel in [
-        "state/iris-prom.bin",
-        "state/node0-flash.raw",
-        "state/prom.bin",
-    ] {
-        let candidate = dir.join(rel);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    let files = ["iris-prom.bin", "node0-flash.raw", "prom.bin"];
+    let mut files = files.into_iter().map(|name| dir.join("state").join(name));
+    let taken = |file: &PathBuf| {
+        fs::metadata(file).is_ok_and(|data| data.is_file() && data.len() <= 8 << 20)
+    };
+    files.find(taken)
 }
 
 /// The file iris keeps each store of `build` in: the machine's own, or a copy
@@ -1054,10 +1051,10 @@ mod tests {
         assert!(!flags.has("--bogus"));
     }
 
-    fn machine(topology: &str, population: &[u32], processor: &str) -> MachineFile {
+    fn machine(product: &str, population: &[u32], processor: &str) -> MachineFile {
         let machines = describe::description(Iris::External);
         let id = format!(
-            "{topology}.{}.{processor}",
+            "{product}.{}.{processor}",
             population
                 .iter()
                 .map(u32::to_string)
@@ -1065,12 +1062,7 @@ mod tests {
                 .join("-")
         );
         let build = machines.configuration(&id.parse().unwrap()).expect(&id);
-        let pipes = origami_machine::graphics::select(
-            &machines,
-            topology,
-            build.nodes,
-            &Default::default(),
-        );
+        let pipes = origami_machine::graphics::select(&build, &Default::default());
         Machine::from_build(&build, None, None, pipes.unwrap(), Default::default()).to_file()
     }
 
@@ -1165,6 +1157,18 @@ mod tests {
     }
 
     #[test]
+    fn a_node_flash_too_big_for_iris_leaves_it_its_own_prom() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("state")).unwrap();
+        let flash = dir.path().join("state/node0-flash.raw");
+        let file = fs::File::create(&flash).unwrap();
+        file.set_len(1 << 20).unwrap();
+        assert_eq!(find_prom(dir.path()), Some(flash));
+        file.set_len(16 << 20).unwrap();
+        assert_eq!(find_prom(dir.path()), None);
+    }
+
+    #[test]
     fn iris_uses_the_flash_of_an_o2_of_qemus() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("state")).unwrap();
@@ -1187,7 +1191,7 @@ mod tests {
             error.contains("offers no graphics product ssi; choose si,"),
             "{error}"
         );
-        file.machine.topology = Some("origin300".into());
+        file.machine.product = "origin300".into();
         assert!(resolve(&file).is_err());
     }
 

@@ -27,10 +27,8 @@ pub enum Layout {
     Octane,
 }
 
-const BASEIO_TOPOLOGIES: &[&str] = &[
+const BASEIO: &[&str] = &[
     "origin200",
-    "origin200-dual",
-    "origin200-gigachannel",
     "origin2000-deskside",
     "origin2000-rack",
     "onyx2-deskside",
@@ -38,22 +36,16 @@ const BASEIO_TOPOLOGIES: &[&str] = &[
     "origin300",
     "origin3200",
     "origin3400",
-    "origin3900-ip53",
-    "origin3900-ip59",
+    "origin3900",
     "onyx3000",
-    "onyx3400-ir",
+    "onyx3400",
     "fuel",
-    "onyx350-ip53",
-    "onyx350-ip59",
-    "tezro-ip53",
-    "tezro-ip59",
-    "tezro-one-processor",
+    "onyx350",
+    "tezro",
 ];
-const OCTANE_TOPOLOGIES: &[&str] = &["octane", "octane2"];
-const IP27_TOPOLOGIES: &[&str] = &[
+const OCTANE: &[&str] = &["octane", "octane2"];
+const IP27: &[&str] = &[
     "origin200",
-    "origin200-dual",
-    "origin200-gigachannel",
     "origin2000-deskside",
     "origin2000-rack",
     "onyx2-deskside",
@@ -68,18 +60,18 @@ const STORE: &str = "nvram0";
 
 impl Layout {
     pub fn for_build(build: &Build) -> Result<Self> {
-        let topology = build.topology.as_str();
-        let layout = if BASEIO_TOPOLOGIES.contains(&topology) {
+        let product = build.product.as_str();
+        let layout = if BASEIO.contains(&product) {
             Layout::BaseIo
-        } else if OCTANE_TOPOLOGIES.contains(&topology) {
+        } else if OCTANE.contains(&product) {
             Layout::Octane
         } else {
             return Err(format!(
-                "origami nvram does not know where {topology}'s PROM keeps its environment"
+                "origami nvram does not know where {product}'s PROM keeps its environment"
             )
             .into());
         };
-        // A topology variant with a different clock part has no nvram0 of
+        // A machine with a different clock part has no nvram0 of
         // the measured size.
         if !build
             .stores
@@ -87,7 +79,7 @@ impl Layout {
             .any(|item| item.name == STORE && item.size == layout.size() as u64)
         {
             return Err(format!(
-                "origami nvram does not know {topology}'s NVRAM: it has no {} byte {STORE} store",
+                "origami nvram does not know {product}'s NVRAM: it has no {} byte {STORE} store",
                 layout.size()
             )
             .into());
@@ -422,14 +414,16 @@ fn encode(field: &Field, value: &str) -> Result<Vec<u8>> {
     }
 }
 
-fn store_path(dir: &Path) -> PathBuf {
-    dir.join("state").join(format!("{STORE}.raw"))
+fn store_path(dir: &Path, build: &Build) -> PathBuf {
+    let item = build.stores.iter().find(|item| item.name == STORE);
+    let file = item.map_or_else(|| format!("{STORE}.raw"), |item| item.file());
+    dir.join("state").join(file)
 }
 
 /// Read `dir`'s PROM environment store. The caller holds the edit lock.
 pub fn open(dir: &Path, build: &Build) -> Result<Store> {
     let layout = Layout::for_build(build)?;
-    let path = store_path(dir);
+    let path = store_path(dir, build);
     let data = fs::read(&path).map_err(|error| {
         crate::error::Kinded::new(
             crate::error::Kind::NotFound,
@@ -449,7 +443,7 @@ pub fn console_choice(dir: &Path, build: &Build, file: &crate::MachineFile) -> O
         return Some(pending.clone());
     }
     let layout = Layout::for_build(build).ok()?;
-    let data = fs::read(store_path(dir)).ok()?;
+    let data = fs::read(store_path(dir, build)).ok()?;
     let store = Store::new(layout, data).ok()?;
     layout
         .initialised(store.bytes())
@@ -484,7 +478,7 @@ pub fn prefer_serial_console(
     let Ok(layout) = Layout::for_build(build) else {
         return Ok(Console::Unsupported);
     };
-    let path = store_path(dir);
+    let path = store_path(dir, build);
     let data = fs::read(&path).map_err(|error| {
         crate::error::Kinded::new(
             crate::error::Kind::NotFound,
@@ -503,7 +497,7 @@ pub fn prefer_serial_console(
     }
     store.check()?;
     store.set(SERIAL_CONSOLE.0, SERIAL_CONSOLE.1)?;
-    save(dir, &store)?;
+    save(dir, build, &store)?;
     Ok(Console::Set)
 }
 
@@ -520,7 +514,7 @@ pub fn apply_first_boot(
         return Ok(vec![]);
     };
     let layout = Layout::for_build(build)?;
-    let path = store_path(dir);
+    let path = store_path(dir, build);
     let data = fs::read(&path).map_err(|error| {
         crate::error::Kinded::new(
             crate::error::Kind::NotFound,
@@ -538,7 +532,7 @@ pub fn apply_first_boot(
         store.set(name, value)?;
         applied.push((name.clone(), value.clone()));
     }
-    save(dir, &store)?;
+    save(dir, build, &store)?;
     file.firstboot = None;
     Ok(applied)
 }
@@ -573,7 +567,7 @@ pub fn sync_ip27_rtc(dir: &Path, build: &Build, rtc: &crate::RtcSpec) -> Result<
     let crate::RtcSpec::DateTime(ts) = rtc else {
         return Ok(());
     };
-    if !IP27_TOPOLOGIES.contains(&build.topology.as_str())
+    if !IP27.contains(&build.product.as_str())
         || !build
             .stores
             .iter()
@@ -583,7 +577,7 @@ pub fn sync_ip27_rtc(dir: &Path, build: &Build, rtc: &crate::RtcSpec) -> Result<
     }
     let year: i32 = ts[0..4].parse()?;
     let month: u8 = ts[5..7].parse()?;
-    let path = store_path(dir);
+    let path = store_path(dir, build);
     let data = fs::read(&path)?;
     if data.len() != Layout::BaseIo.size() {
         return Ok(());
@@ -613,8 +607,8 @@ fn write_store(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Replace `dir`'s store with `store`, so an interrupted write leaves the
 /// old one in place.
-pub fn save(dir: &Path, store: &Store) -> Result<()> {
-    write_store(&store_path(dir), store.bytes())
+pub fn save(dir: &Path, build: &Build, store: &Store) -> Result<()> {
+    write_store(&store_path(dir, build), store.bytes())
 }
 
 #[cfg(test)]
@@ -626,7 +620,8 @@ mod tests {
     // else, which includes text the PROM copied from its own image, is zero.
     const ORIGIN200: &[u8] =
         include_bytes!("../../../tests/fixtures/nvram/origin200-ip27prom-6.156.raw");
-    const OCTANE: &[u8] = include_bytes!("../../../tests/fixtures/nvram/octane-ip30prom-4.17.raw");
+    const OCTANE_STORE: &[u8] =
+        include_bytes!("../../../tests/fixtures/nvram/octane-ip30prom-4.17.raw");
     // An Origin 3200 after an IRIX install, scrubbed the same way. The PROM
     // 6.210 store passed the BASEIO checksum unscrubbed, and so did an
     // Origin 3400, an Origin 3900 and an Onyx 3000 after one boot.
@@ -641,7 +636,7 @@ mod tests {
     fn checksums_of_the_fixtures_match() {
         for (layout, data, at, expected) in [
             (Layout::BaseIo, ORIGIN200, 0x4bc, 0xaf),
-            (Layout::Octane, OCTANE, 0x0f, 0x2a),
+            (Layout::Octane, OCTANE_STORE, 0x0f, 0x2a),
         ] {
             assert_eq!(layout.checksum(data), expected, "{layout:?}");
             assert_eq!(data[at], expected, "{layout:?}");
@@ -698,7 +693,7 @@ mod tests {
 
     #[test]
     fn set_then_get_round_trips_and_keeps_the_checksum_valid() {
-        for (layout, data) in [(Layout::BaseIo, ORIGIN200), (Layout::Octane, OCTANE)] {
+        for (layout, data) in [(Layout::BaseIo, ORIGIN200), (Layout::Octane, OCTANE_STORE)] {
             let mut nvram = store(layout, data);
             for (name, value) in [
                 ("console", "g"),
@@ -736,7 +731,7 @@ mod tests {
         assert_eq!(origin.get("OSLoadPartition").unwrap().1, "dksc(0,1,0)");
         assert_eq!(origin.get("TimeZone").unwrap().1, "PST8PDT");
         assert_eq!(origin.get("netaddr").unwrap().1, "192.0.2.1");
-        let octane = store(Layout::Octane, OCTANE);
+        let octane = store(Layout::Octane, OCTANE_STORE);
         assert_eq!(octane.get("console").unwrap().1, "g");
         assert_eq!(octane.get("AutoLoad").unwrap().1, "Yes");
         assert_eq!(octane.get("dbaud").unwrap().1, "9600");
@@ -770,7 +765,7 @@ mod tests {
             assert!(origin.set(name, value).is_err(), "{name}={value}");
         }
         assert_eq!(origin.bytes(), ORIGIN200);
-        let mut octane = store(Layout::Octane, OCTANE);
+        let mut octane = store(Layout::Octane, OCTANE_STORE);
         let error = octane.set("OSLoader", "sash").unwrap_err().to_string();
         assert!(error.contains("does not keep OSLoader"), "{error}");
         assert!(octane.get("eaddr").is_err());
@@ -798,22 +793,15 @@ mod tests {
         let mut build = crate::preset(&crate::test_machines(), "octane-impact")
             .unwrap()
             .clone();
-        build.topology = "octane2".into();
-        build.stores = vec![crate::describe::Store {
-            name: STORE.into(),
-            size: 0x200,
-            initial: "zero".into(),
-            read_only: false,
-            min_nodes: None,
-            bind: None,
-        }];
+        build.product = "octane2".into();
+        build.stores = vec![crate::describe::Store::new(STORE, 0x200, "zero")];
         build
     }
 
     fn blank_machine(nvram: &[u8]) -> (tempfile::TempDir, crate::MachineFile) {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("state")).unwrap();
-        fs::write(store_path(dir.path()), nvram).unwrap();
+        fs::write(store_path(dir.path(), &octane()), nvram).unwrap();
         let file = crate::MachineFile::parse(
             "format = 5\n[machine]\nmodel = \"octane2\"\nnodes = 1\ncpus_per_node = 1\n\
              memory_per_node = \"256MiB\"\n[engine]\nid = \"qemu\"\n",
@@ -824,7 +812,7 @@ mod tests {
 
     #[test]
     fn the_serial_console_is_set_at_once_in_a_store_the_prom_has_written() {
-        let (dir, mut file) = blank_machine(OCTANE);
+        let (dir, mut file) = blank_machine(OCTANE_STORE);
         let done = prefer_serial_console(dir.path(), &octane(), &mut file).unwrap();
         assert_eq!(done, Console::Set);
         assert!(file.firstboot.is_none());
@@ -837,14 +825,17 @@ mod tests {
         let (dir, mut file) = blank_machine(&[0; 0x200]);
         let done = prefer_serial_console(dir.path(), &octane(), &mut file).unwrap();
         assert_eq!(done, Console::Deferred);
-        assert_eq!(fs::read(store_path(dir.path())).unwrap(), [0; 0x200]);
+        assert_eq!(
+            fs::read(store_path(dir.path(), &octane())).unwrap(),
+            [0; 0x200]
+        );
         assert_eq!(file.firstboot.as_ref().unwrap().nvram["console"], "d");
         // Nothing applies until the PROM has run.
         assert!(apply_first_boot(dir.path(), &octane(), &mut file)
             .unwrap()
             .is_empty());
         assert!(file.firstboot.is_some());
-        fs::write(store_path(dir.path()), OCTANE).unwrap();
+        fs::write(store_path(dir.path(), &octane()), OCTANE_STORE).unwrap();
         let applied = apply_first_boot(dir.path(), &octane(), &mut file).unwrap();
         assert_eq!(applied, [("console".to_string(), "d".to_string())]);
         assert!(file.firstboot.is_none());
@@ -862,7 +853,7 @@ mod tests {
     fn a_prom_whose_environment_is_out_of_reach_gets_no_setting() {
         let (dir, mut file) = blank_machine(&[0; 0x200]);
         let mut o2 = octane();
-        o2.topology = "o2".into();
+        o2.product = "o2".into();
         let done = prefer_serial_console(dir.path(), &o2, &mut file).unwrap();
         assert_eq!(done, Console::Unsupported);
         assert!(file.firstboot.is_none());
@@ -889,14 +880,17 @@ mod tests {
         initial[IP27_LEAP_CYCLE_OFFSET] = 1;
         initial[Layout::BaseIo.checksum_offset()] = Layout::BaseIo.checksum(&initial);
         initial[IP27_CLOCK_CELLS].copy_from_slice(&[0x12, 0x34, 0x12, 0x01, 0x22, 0x12, 0x26]);
-        fs::write(store_path(dir.path()), &initial).unwrap();
+        fs::write(store_path(dir.path(), &octane()), &initial).unwrap();
 
         let rtc = crate::RtcSpec::DateTime("2005-06-15T12:00:00".into());
         sync_ip27_rtc(dir.path(), fuel, &rtc).unwrap();
-        assert_eq!(fs::read(store_path(dir.path())).unwrap(), initial);
+        assert_eq!(
+            fs::read(store_path(dir.path(), &octane())).unwrap(),
+            initial
+        );
 
         sync_ip27_rtc(dir.path(), origin, &rtc).unwrap();
-        let patched = fs::read(store_path(dir.path())).unwrap();
+        let patched = fs::read(store_path(dir.path(), &octane())).unwrap();
         assert_eq!(patched[IP27_LEAP_CYCLE_OFFSET], 2);
         assert_eq!(
             patched[Layout::BaseIo.checksum_offset()],
@@ -906,8 +900,8 @@ mod tests {
 
         // Blank invalid store stays untouched.
         let blank = vec![0u8; 0x8000];
-        fs::write(store_path(dir.path()), &blank).unwrap();
+        fs::write(store_path(dir.path(), &octane()), &blank).unwrap();
         sync_ip27_rtc(dir.path(), origin, &rtc).unwrap();
-        assert_eq!(fs::read(store_path(dir.path())).unwrap(), blank);
+        assert_eq!(fs::read(store_path(dir.path(), &octane())).unwrap(), blank);
     }
 }

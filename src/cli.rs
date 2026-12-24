@@ -1,7 +1,9 @@
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use origami_core::{
-    FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec, NetworkChange, ProductRequest,
+    FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec, ModuleChange, ModuleEdit,
+    NetworkChange, ProductRequest,
 };
+use origami_machine::{Cable, Module};
 use origami_qemu::runtime::{Display, GpuUuid};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -195,6 +197,11 @@ pub enum ConfigAction {
         #[arg(long = "set", value_name = "NAME[.SLOT]=VALUE", value_parser = parse_setting, group = "what")]
         settings: Vec<(String, String)>,
     },
+    /// List the modules a machine is made of and their cables, or change them while it is stopped
+    #[command(after_help = "Examples:\n  origami config modules -m o3400\n  \
+                      origami config modules -m o3400 --module 001c17=c-brick:4\n  \
+                      origami config modules -m o3400 --remove 001c17")]
+    Modules(ModulesArgs),
     /// List or change a stopped machine's PROM environment in its NVRAM
     #[command(after_help = "Examples:\n  origami config nvram -m octane\n  \
                       origami config nvram -m octane get console\n  \
@@ -214,6 +221,57 @@ pub enum ConfigAction {
         #[arg(long, value_name = "FILE")]
         io_prom: Option<PathBuf>,
     },
+}
+
+/// Applied in the order they are listed here.
+#[derive(Debug, Args)]
+pub struct ModulesArgs {
+    /// Take out the module at this location; its files stay for when it comes back
+    #[arg(long, value_name = "AT")]
+    pub remove: Vec<String>,
+    /// Move a module, with its files, to another location
+    #[arg(long = "move", value_name = "FROM=TO", value_parser = parse_setting)]
+    pub moves: Vec<(String, String)>,
+    /// Add a module, or give the one there other processors, such as 001c04=c-brick:4
+    #[arg(long, value_name = MODULE, value_parser = parse_module)]
+    pub module: Vec<Module>,
+    /// Cable the modules the standard way
+    #[arg(long)]
+    pub standard_cables: bool,
+    /// Take out a cable, such as 001c04/link,001r19/2
+    #[arg(long, value_name = "PORT,PORT", value_parser = parse_cable)]
+    pub no_cable: Vec<Cable>,
+    /// Add a cable, such as 001c04/link,001r19/2
+    #[arg(long, value_name = "PORT,PORT", value_parser = parse_cable)]
+    pub cable: Vec<Cable>,
+    /// Local boot PROM instead of a download, for a new module's node boards
+    #[arg(long, value_name = "FILE")]
+    pub prom: Option<PathBuf>,
+    /// Local IO PROM for a new module that holds one
+    #[arg(long, value_name = "FILE")]
+    pub io_prom: Option<PathBuf>,
+}
+
+impl ModulesArgs {
+    pub fn change(self) -> ModuleChange {
+        let moves = self.moves.into_iter();
+        let removed = self.remove.into_iter().map(ModuleEdit::Remove);
+        let edits = removed
+            .chain(moves.map(|(from, to)| ModuleEdit::Move { from, to }))
+            .chain(self.module.into_iter().map(ModuleEdit::Set))
+            .chain(self.standard_cables.then_some(ModuleEdit::StandardCables))
+            .chain(
+                self.no_cable
+                    .into_iter()
+                    .map(|c| ModuleEdit::Disconnect(c.ends)),
+            )
+            .chain(self.cable.into_iter().map(|c| ModuleEdit::Connect(c.ends)));
+        ModuleChange {
+            edits: edits.collect(),
+            boot_prom: self.prom,
+            io_prom: self.io_prom,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -1085,9 +1143,10 @@ pub struct CreateArgs {
     /// SGI product instead of a preset, such as origin200; a wrong one lists them
     #[arg(long, value_name = "ID", group = "machine_kind")]
     pub product: Option<String>,
-    /// How the product is put together, such as origin200-dual; omit for the usual one
-    #[arg(long, value_name = "ID", requires = "product")]
-    pub arrangement: Option<String>,
+    /// Node boards, each with the one number --processors gives or the usual one
+    #[arg(long, value_name = "N", requires = "product", conflicts_with = "module",
+          value_parser = clap::value_parser!(u32).range(1..=1024))]
+    pub nodes: Option<u32>,
     /// Processors on each node board, such as 2,2
     #[arg(
         long,
@@ -1096,6 +1155,13 @@ pub struct CreateArgs {
         requires = "product"
     )]
     pub processors: Option<Vec<u32>>,
+    /// A module the machine is made of, by its location, such as 001c04=c-brick:4; repeatable
+    #[arg(long, value_name = MODULE, value_parser = parse_module, requires = "product",
+          conflicts_with = "processors")]
+    pub module: Vec<Module>,
+    /// A cable, such as 001c04/link,001r19/2; repeatable, omit for the standard ones
+    #[arg(long, value_name = "PORT,PORT", value_parser = parse_cable, requires = "module")]
+    pub cable: Vec<Cable>,
     /// Engine to create the machine for; omit for one that can build it
     #[arg(long, value_enum)]
     pub engine: Option<EngineChoice>,
@@ -1125,12 +1191,22 @@ impl CreateArgs {
     }
 
     /// The machine by its product, where it is not named by a preset.
-    pub fn product(&self) -> Option<ProductRequest> {
-        Some(ProductRequest {
-            product: self.product.clone()?,
-            arrangement: self.arrangement.clone(),
-            processors: self.processors.clone(),
-        })
+    pub fn product(&self) -> Result<Option<ProductRequest>, String> {
+        let Some(product) = self.product.clone() else {
+            return Ok(None);
+        };
+        let processors = match (self.nodes, self.processors.as_deref()) {
+            (Some(nodes), Some(&[each])) => Some(vec![each; nodes as usize]),
+            (Some(_), Some(_)) => return Err("--nodes takes one number in --processors".into()),
+            (_, given) => given.map(<[_]>::to_vec),
+        };
+        Ok(Some(ProductRequest {
+            product,
+            nodes: self.nodes,
+            processors,
+            modules: self.module.clone(),
+            cables: self.cable.clone(),
+        }))
     }
 }
 
@@ -1209,6 +1285,43 @@ pub struct HardwareArgs {
     /// origami presets PRESET lists them
     #[arg(long = "set", value_name = "NAME[.SLOT]=VALUE", value_parser = parse_setting)]
     pub settings: Vec<(String, String)>,
+}
+
+const MODULE: &str = "AT=TYPE:CPUS";
+
+/// `001c04=c-brick:4`, with the processors on each of its node boards and, at
+/// the end, `,partition=N`.
+fn parse_module(text: &str) -> Result<Module, String> {
+    let wrong = || format!("expected {MODULE}, such as 001c04=c-brick:4, got {text}");
+    let (at, rest) = text.split_once('=').ok_or_else(wrong)?;
+    let (rest, partition) = match rest.split_once(",partition=") {
+        Some((rest, number)) => (rest, Some(number.parse().map_err(|_| wrong())?)),
+        None => (rest, None),
+    };
+    let mut parts = rest.split(':');
+    let kind = parts.next().unwrap_or_default();
+    if at.is_empty() || kind.is_empty() {
+        return Err(wrong());
+    }
+    let nodes = parts.map(|count| count.parse::<u32>());
+    Ok(Module {
+        at: at.into(),
+        kind: kind.into(),
+        nodes: nodes.collect::<Result<_, _>>().map_err(|_| wrong())?,
+        partition,
+    })
+}
+
+/// `001c04/link,001r19/2`.
+fn parse_cable(text: &str) -> Result<Cable, String> {
+    match text.split_once(',') {
+        Some((a, b)) if a.contains('/') && b.contains('/') => Ok(Cable {
+            ends: [a.into(), b.into()],
+        }),
+        _ => Err(format!(
+            "expected two ports, such as 001c04/link,001r19/2, got {text}"
+        )),
+    }
 }
 
 fn parse_setting(text: &str) -> Result<(String, String), String> {

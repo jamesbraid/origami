@@ -493,7 +493,7 @@ fn install_words(w: &mut Words) {
 fn install_releases_for_all() -> Vec<InstallRelease> {
     let engine = FakeEngine::new();
     let machines = engine.describe().unwrap();
-    let mut releases = install_releases(&machines.configurations()[0]);
+    let mut releases = install_releases(&machines.builds[0]);
     for r in default_install_releases() {
         if !releases.contains(&r) {
             releases.push(r);

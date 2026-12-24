@@ -97,9 +97,9 @@ impl MachineSummary {
         }
     }
 
-    /// What a person calls the model: its topology, else its product.
+    /// What a person calls the model: its product.
     fn model(&self) -> &str {
-        self.topology_name.as_deref().unwrap_or(&self.product_label)
+        &self.product_label
     }
 }
 
@@ -396,8 +396,6 @@ mod tests {
             name: "fuel".into(),
             product: "fuel".into(),
             product_label: "Fuel".into(),
-            topology: None,
-            topology_name: None,
             cards: vec![],
             has_display: true,
             runs_irix: true,
@@ -489,8 +487,7 @@ mod tests {
                 tone: Tone::None
             }
         );
-        s.topology_name = Some("Fuel, 1 CPU".into());
-        assert_eq!(library_line(&s, false).text, "Fuel, 1 CPU");
+
         s.state = MachineState::Running;
         assert_eq!(library_line(&s, true).text, "Installing");
         assert_eq!(library_line(&s, false).tone, Tone::Success);

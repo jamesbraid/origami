@@ -33,8 +33,21 @@ impl StorePreparer for ZeroStores {
         }
         fs::create_dir(state)?;
         for item in &build.stores {
-            fs::File::create(state.join(format!("{}.raw", item.name)))?.set_len(item.size)?;
+            fs::File::create(state.join(item.file()))?.set_len(item.size)?;
         }
         Ok(())
+    }
+}
+
+/// How many steps of a change a test lets its child process take.
+pub const STOP_AFTER: &str = "ORIGAMI_TEST_STOP_AFTER";
+
+/// End the process, as losing its power would, once it has taken that many.
+pub fn step() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TAKEN: AtomicUsize = AtomicUsize::new(0);
+    let taken = TAKEN.fetch_add(1, Ordering::Relaxed).to_string();
+    if std::env::var(STOP_AFTER).is_ok_and(|stop| stop == taken) {
+        std::process::abort();
     }
 }

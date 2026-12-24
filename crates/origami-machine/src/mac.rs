@@ -228,7 +228,7 @@ pub fn from_emu_id(build: &Build, emu_id: u32) -> Result<String> {
         return Err(format!(
             "{} derives a NIC {reach} addresses past the machine MAC, but an address made from \
              an emu-id leaves room for {EMU_ID_ADDRESSES}. Choose the MAC with --mac",
-            build.topology
+            build.product
         )
         .into());
     }

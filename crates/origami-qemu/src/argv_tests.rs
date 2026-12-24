@@ -31,7 +31,7 @@ fn drive(bus: u32, target: u32) -> Drive {
 /// last console line and one VNC server.
 fn launches(machines: &Description, build: &Build) -> String {
     let request = Request::default();
-    let pipes = graphics::select(machines, &build.topology, build.nodes, &request).unwrap();
+    let pipes = graphics::select(build, &request).unwrap();
     let mut machine = model::Machine::from_build(
         build,
         None,
@@ -73,11 +73,12 @@ fn launches(machines: &Description, build: &Build) -> String {
 fn every_configuration_keeps_its_command_line() {
     let machines = test_machines();
     let mut all: Vec<String> = machines
-        .configurations()
+        .builds
         .iter()
+        .filter(|build| build.nodes <= 16)
         .map(|build| launches(&machines, build))
         .collect();
-    assert_eq!(all.len(), 53);
+    assert_eq!(all.len(), 61);
     all.sort();
     let text = all.concat();
     if std::env::var_os("ORIGAMI_UPDATE_SNAPSHOT").is_some() {

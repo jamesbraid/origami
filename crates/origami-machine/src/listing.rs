@@ -9,13 +9,15 @@ use crate::{vocabulary, Build, Description, Result};
 const WIDTH: usize = 80;
 
 /// The pipes a preset fits when created without graphics options.
-fn default_pipes(machines: &Description, name: &str, build: &Build) -> Result<Vec<Pipe>> {
+fn default_pipes(name: &str, build: &Build) -> Result<Vec<Pipe>> {
     let request = crate::profiles::graphics_request(name, None, None, Default::default(), None);
-    graphics::select(machines, &build.topology, build.nodes, &request)
+    graphics::select(build, &request)
 }
 
-fn find_slot<'a>(machines: &'a Description, build: &Build, name: &str) -> Option<&'a Slot> {
-    graphics::record(machines, &build.topology)?
+fn find_slot<'a>(build: &'a Build, name: &str) -> Option<&'a Slot> {
+    build
+        .graphics
+        .as_ref()?
         .slots
         .iter()
         .find(|slot| slot.name == name)
@@ -24,7 +26,7 @@ fn find_slot<'a>(machines: &'a Description, build: &Build, name: &str) -> Option
 /// A pipe's product named briefly: the name in its last brackets where it
 /// has some ("Solid IMPACT (SI)" is SI), else the whole name. A pipe in a
 /// GIGAchannel position says so.
-fn short_name(machines: &Description, build: &Build, pipe: &Pipe) -> String {
+fn short_name(build: &Build, pipe: &Pipe) -> String {
     let name = graphics::product_label(&pipe.family, &pipe.product);
     let short = match name
         .strip_suffix(')')
@@ -33,7 +35,7 @@ fn short_name(machines: &Description, build: &Build, pipe: &Pipe) -> String {
         Some((_, inner)) => inner,
         None => name,
     };
-    let gigachannel = find_slot(machines, build, &pipe.slot)
+    let gigachannel = find_slot(build, &pipe.slot)
         .is_some_and(|slot| slot.description.starts_with("GIGAchannel"));
     if gigachannel {
         format!("{short} (GIGAchannel)")
@@ -86,9 +88,12 @@ pub fn looks_like_id(text: &str) -> bool {
 /// several, its CPUs and, where the configuration names a processor, which one.
 pub fn build_label(build: &Build) -> String {
     let names = vocabulary::get();
-    let mut label = names.picker_label(&build.topology).to_string();
+    let mut label = names.product_label(&build.product).to_string();
     if build.nodes > 1 {
         label += &format!(", {}", plural(build.nodes, "node"));
+    }
+    if build.listed {
+        label += &format!(", {}", module_list(build));
     }
     label += &format!(", {}", plural(build.cpus, "CPU"));
     if build.cpus_per_node.first() < build.cpus_per_node.last() {
@@ -96,7 +101,7 @@ pub fn build_label(build: &Build) -> String {
     }
     if build.selects_processor {
         let p = &build.processor;
-        let name = names.processor_name(names.processor_id(&p.id, &build.topology));
+        let name = names.processor_name(names.processor_id(&p.id, &build.product));
         label += ", ";
         label += &name.unwrap_or_else(|| {
             let mhz = p.clock_hz / 1_000_000;
@@ -104,6 +109,25 @@ pub fn build_label(build: &Build) -> String {
         });
     }
     label
+}
+
+/// A listed machine's modules by kind: `4 C-bricks, I-brick`.
+fn module_list(build: &Build) -> String {
+    let mut kinds: Vec<(&str, u32)> = vec![];
+    for module in &build.modules {
+        match kinds.iter_mut().find(|(kind, _)| *kind == module.kind) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((&module.kind, 1)),
+        }
+    }
+    let name = |(kind, count): (&str, u32)| {
+        let name = vocabulary::get().module_label(kind);
+        match count {
+            1 => name.to_string(),
+            _ => plural(count, name),
+        }
+    };
+    kinds.into_iter().map(name).collect::<Vec<_>>().join(", ")
 }
 
 /// One table of the presets: name, machine, CPUs and default graphics.
@@ -122,16 +146,12 @@ fn only_in(other: &Description, machines: &Description) -> Vec<(String, Build)> 
 /// [`table`], then the presets only the iris engine has, marked as such.
 pub fn table_with(machines: &Description, iris: Option<&Description>) -> Result<String> {
     let mut rows = vec![];
-    let extra = iris.map(|iris| {
-        only_in(iris, machines)
-            .into_iter()
-            .map(move |p| (iris, p, true))
-    });
-    let own = crate::presets(machines)
-        .into_iter()
-        .map(|p| (machines, p, false));
-    for (machines, (name, build), iris_only) in own.chain(extra.into_iter().flatten()) {
-        let pipes = default_pipes(machines, &name, &build)?;
+    let extra = iris.map(|iris| only_in(iris, machines)).unwrap_or_default();
+    let extra = extra.into_iter().map(|(name, build)| (name, build, true));
+    let own = crate::presets(machines).into_iter();
+    let own = own.map(|(name, build)| (name, build, false));
+    for (name, build, iris_only) in own.chain(extra) {
+        let pipes = default_pipes(&name, &build)?;
         let graphics = if pipes.is_empty() && built_in_graphics(&build) {
             "built in".to_string()
         } else if pipes.is_empty() {
@@ -139,7 +159,7 @@ pub fn table_with(machines: &Description, iris: Option<&Description>) -> Result<
         } else {
             pipes
                 .iter()
-                .map(|pipe| short_name(machines, &build, pipe))
+                .map(|pipe| short_name(&build, pipe))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -150,9 +170,7 @@ pub fn table_with(machines: &Description, iris: Option<&Description>) -> Result<
         };
         rows.push((
             name,
-            vocabulary::get()
-                .arrangement_label(&build.topology)
-                .to_string(),
+            vocabulary::get().product_label(&build.product).to_string(),
             build.cpus.to_string(),
             graphics,
         ));
@@ -181,12 +199,12 @@ pub fn table_with(machines: &Description, iris: Option<&Description>) -> Result<
 
 /// The graphics refusals of a machine's slots, each once: what is refused
 /// and why.
-fn refusals(machines: &Description, build: &Build) -> Vec<String> {
-    let Some(record) = graphics::record(machines, &build.topology) else {
+fn refusals(build: &Build) -> Vec<String> {
+    let Some(record) = &build.graphics else {
         return vec![];
     };
     let mut refused: Vec<String> = vec![];
-    for slot in graphics::slots(record, build.nodes) {
+    for slot in &record.slots {
         for refusal in &slot.refusals {
             let what = match &refusal.product {
                 Some(product) => graphics::product_label(&refusal.family, product),
@@ -290,10 +308,10 @@ fn built_in_graphics(build: &Build) -> bool {
 }
 
 fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String> {
-    let pipes = default_pipes(machines, name, build)?;
+    let pipes = default_pipes(name, build)?;
     let mut header = format!(
         "{name}: {}, {}, {} MiB per node, ",
-        vocabulary::get().arrangement_label(&build.topology),
+        vocabulary::get().product_label(&build.product),
         plural(build.cpus, "CPU"),
         crate::profiles::default_memory(build)
     );
@@ -303,16 +321,16 @@ fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String
         pipes => {
             let fitted: Vec<_> = pipes
                 .iter()
-                .map(|pipe| format!("{} in {}", short_name(machines, build, pipe), pipe.slot))
+                .map(|pipe| format!("{} in {}", short_name(build, pipe), pipe.slot))
                 .collect();
             header.push_str(&fitted.join(", "));
         }
     }
     let mut out = wrap(&header, 4) + "\n";
 
-    if let Some(record) = graphics::record(machines, &build.topology) {
+    if let Some(record) = &build.graphics {
         let mut choices: Vec<(&str, &str, String)> = vec![];
-        for slot in graphics::slots(record, build.nodes) {
+        for slot in &record.slots {
             for family in &slot.families {
                 for product in &family.products {
                     if !choices.iter().any(|(id, ..)| *id == product.product) {
@@ -359,9 +377,7 @@ fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String
                 )
             ));
         }
-        let slots: Vec<_> = graphics::slots(record, build.nodes)
-            .map(|slot| slot.name.as_str())
-            .collect();
+        let slots: Vec<_> = record.slots.iter().map(|slot| slot.name.as_str()).collect();
         if !slots.is_empty() {
             out.push_str(&format!(
                 "\n{}\n",
@@ -370,7 +386,7 @@ fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String
         }
     }
 
-    let refused = refusals(machines, build);
+    let refused = refusals(build);
     if !refused.is_empty() {
         out.push_str("\nNot offered:\n");
         for line in refused {
@@ -388,7 +404,7 @@ fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String
         }
     }
 
-    let modules = crate::profiles::processor_options(machines, &build.topology);
+    let modules = crate::profiles::processor_options(machines, &build.product);
     if !modules.is_empty() {
         let ids: Vec<_> = modules
             .iter()
@@ -440,7 +456,7 @@ PRESET                       MACHINE               CPUS  GRAPHICS
 origin200-1                  Origin 200               1  none
 origin200-2                  Origin 200               2  none
 origin200-rad4               Origin 200               2  RAD4
-origin200-dual               Origin 200 dual          4  none
+origin200-dual               Origin 200               4  none
 origin200-impact             Origin 200               1  SI (GIGAchannel)
 origin2000-impact            Origin 2000 deskside     2  SI
 origin2000-8                 Origin 2000 rack         8  none
@@ -489,13 +505,12 @@ Details and graphics choices: origami presets PRESET
     #[test]
     fn an_iris_machine_with_a_display_is_not_called_headless() {
         let mut machines = crate::test_machines();
-        let topology = crate::preset(&machines, "origin200-1").unwrap().topology;
-        let origin200 = machines.topologies.iter_mut();
-        let origin200 = origin200.filter(|t| t.name == topology).next();
-        origin200
-            .unwrap()
-            .engine
-            .insert("iris".into(), serde_json::json!({"display": true}));
+        let builds = machines.builds.iter_mut();
+        for origin200 in builds.filter(|build| build.product == "origin200") {
+            origin200
+                .engine
+                .insert("iris".into(), serde_json::json!({"display": true}));
+        }
         let text = detail(&machines, "origin200-1").unwrap();
         assert!(
             text.lines().next().unwrap().ends_with("built-in graphics"),
@@ -566,9 +581,9 @@ Settings (create --set NAME[.SLOT]=VALUE):
                "values":[{"value":"a","description":""}]}]}"#,
         )
         .unwrap();
-        let record = crate::test_machines().topologies[0]
+        let record = crate::preset(&crate::test_machines(), "octane-impact")
+            .unwrap()
             .graphics
-            .clone()
             .unwrap();
         assert_eq!(settings(&record, &product), "rm-count=1|2*");
     }
@@ -576,22 +591,21 @@ Settings (create --set NAME[.SLOT]=VALUE):
     #[test]
     fn every_configuration_has_a_label_with_no_raw_id() {
         let machines = crate::test_machines();
-        for build in &machines.configurations() {
+        for build in &machines.builds {
             let label = build_label(build);
             assert!(!looks_like_id(&label), "{label}");
-            for id in [&build.id.to_string(), &build.product, &build.topology] {
+            for id in [&build.id.to_string(), &build.product] {
                 assert!(!label.contains(id.as_str()), "{label} shows {id}");
             }
             assert!(label.contains("CPU"), "{label}");
         }
-        let mut labels: Vec<_> = machines.configurations().iter().map(build_label).collect();
+        // One that lists its modules says only how many of each.
+        let standard = machines.builds.iter().filter(|build| !build.listed);
+        let mut labels: Vec<_> = standard.map(build_label).collect();
         labels.sort();
+        let count = labels.len();
         labels.dedup();
-        assert_eq!(
-            labels.len(),
-            machines.configurations().len(),
-            "two configurations share a label"
-        );
+        assert_eq!(labels.len(), count, "two configurations share a label");
         let by_id = |id: &str| {
             let o = machines.configuration(&id.parse().unwrap()).unwrap();
             build_label(&o)

@@ -2,13 +2,14 @@
 //! cannot reach the fake runtime binary (Cargo builds it for integration
 //! tests only). The component tests in `tests/cli` use that binary.
 
+use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Write a QEMU that says its version and answers `query-sgi-machines` from
-/// the test machine list, and an init tool that creates zero-filled storage for each of its
+/// Write a QEMU that answers as the one the test machine list was cut from,
+/// and an init tool that creates zero-filled storage for each of its
 /// configurations and records its arguments in `qemu-sgi-machine-init.args`.
 /// Returns the directory to select with `ORIGAMI_RUNTIME_DIR`.
 pub fn fake_runtime(root: &Path) -> PathBuf {
@@ -17,29 +18,15 @@ pub fn fake_runtime(root: &Path) -> PathBuf {
         return runtime;
     }
     fs::create_dir_all(&runtime).unwrap();
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/sgi-machines.json");
-    answering(
-        &runtime.join("qemu-system-mips64"),
-        &fs::read_to_string(&fixture).unwrap(),
-    );
+    let reply = include_str!("../../../tests/fixtures/describe-mips64.json");
+    answering(&runtime.join("qemu-system-mips64"), reply);
     let mut tool =
         String::from("printf '%s\\n' \"$@\" > \"$0.args\"\nfor dir; do :; done\ncase \"$2\" in\n");
-    let offerings: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&fixture).unwrap()).unwrap();
-    for build in offerings["offerings"].as_array().unwrap() {
-        tool.push_str(&format!(
-            "'{}') items='",
-            build["machine-options"].as_str().unwrap()
-        ));
-        for item in build["storage"].as_array().unwrap() {
-            tool.push_str(&format!(
-                " {}:{}",
-                item["name"].as_str().unwrap(),
-                item["size"]
-            ));
-        }
-        tool.push_str("' ;;\n");
+    for build in crate::test_machines().builds {
+        let arguments = crate::launch_data(&build).unwrap().init_arguments;
+        let stores = build.stores.iter().filter(|store| !store.is_prom());
+        let items: Vec<_> = stores.map(|s| format!("{}:{}", s.name, s.size)).collect();
+        writeln!(tool, "'{}') items='{}' ;;", arguments[1], items.join(" ")).unwrap();
     }
     tool.push_str(
         r#"*) exit 9 ;;
@@ -54,10 +41,43 @@ done"#,
 }
 
 /// Write a QEMU that says its version and answers `query-sgi-machines` with
-/// `reply`.
+/// `reply`, and `check-sgi-machine` with the configurations in it.
 pub(crate) fn answering(path: &Path, reply: &str) {
+    let mut reply: serde_json::Value = serde_json::from_str(reply).unwrap();
+    let configurations = reply.as_object_mut().unwrap().remove("configurations");
+    let mut checks = String::new();
+    for configuration in configurations.iter().flat_map(|c| c.as_array().unwrap()) {
+        let population = configuration["population"].as_array().unwrap();
+        let asked = match configuration["listed"] == true {
+            true => serde_json::json!({
+                "machine": configuration["machine"], "processor": configuration["processor"],
+                "modules": configuration["modules"],
+            }),
+            false => serde_json::json!({
+                "machine": configuration["machine"], "processor": configuration["processor"],
+                "smp": population.iter().map(|n| n.as_u64().unwrap()).sum::<u64>(),
+                "nodes": population.len(),
+            }),
+        };
+        // A pattern for each member, in the order they are written.
+        let mut pattern = String::new();
+        for (key, end) in [
+            ("machine", ""),
+            ("smp", ","),
+            ("nodes", ","),
+            ("processor", ""),
+            ("modules", ""),
+        ] {
+            if let Some(value) = asked.get(key) {
+                write!(pattern, "*'\"{key}\":{value}{end}'").unwrap();
+            }
+        }
+        let found = serde_json::json!({"return": {"problems": [], "configuration": configuration}});
+        let found = found.to_string().replace('\'', "'\\''");
+        writeln!(checks, "    {pattern}*) printf '%s\\n' '{found}' ;;").unwrap();
+    }
     let answer = path.with_extension("reply");
-    fs::write(&answer, reply.replace('\n', "")).unwrap();
+    fs::write(&answer, reply.to_string()).unwrap();
     script(
         path,
         &format!(
@@ -68,6 +88,7 @@ while IFS= read -r line; do
     case "$line" in
     *qmp_capabilities*) printf '{{"return": {{}}}}\n' ;;
     *query-sgi-machines*) printf '{{"return": '; cat '{}'; printf '}}\n' ;;
+{checks}    *check-sgi-machine*) printf '%s\n' '{{"return": {{"problems": [{{"code": "population", "part": "processor", "message": "not in the test list"}}]}}}}' ;;
     *quit*) printf '{{"return": {{}}}}\n'; exit 0 ;;
     esac
 done"#,

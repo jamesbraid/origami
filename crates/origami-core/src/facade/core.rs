@@ -151,9 +151,8 @@ pub struct OfferingSummary {
     pub label: String,
     pub engine: String,
     pub product: String,
-    pub topology: String,
-    /// What a person calls the topology, such as `Origin 200`.
-    pub topology_name: String,
+    /// The product's SGI name, such as `Origin 200`.
+    pub product_label: String,
     /// Whether a machine made with the defaults has a graphics head, as
     /// against a serial console only.
     pub has_display: bool,
@@ -251,10 +250,6 @@ pub struct MachineSummary {
     pub product: String,
     /// The product's SGI name, such as "Origin 200", for showing to people.
     pub product_label: String,
-    pub topology: Option<String>,
-    /// What a person calls the topology; the topology itself where the
-    /// description has no name for it.
-    pub topology_name: Option<String>,
     /// The tiles under the machine's name: memory, nodes where several, model.
     pub cards: Vec<super::SummaryCard>,
     /// Whether the machine has a graphics head, from its file.
@@ -509,18 +504,12 @@ impl Core {
         for index in 0..self.inner.engines.len() {
             let id = self.inner.engines[index].info().id;
             let machines = self.inner.describe(index)?;
-            for o in &machines.configurations() {
+            for o in &machines.builds {
                 // An engine with no graphics records says so in its own data.
                 let declared = o.engine.get(&id).and_then(|data| data["display"].as_bool());
                 // One configuration the description cannot describe must not hide the rest.
                 let has_display = match declared.map_or_else(
-                    || {
-                        origami_machine::profiles::has_default_display(
-                            &machines,
-                            &preset_of(&machines, o),
-                            o,
-                        )
-                    },
+                    || origami_machine::profiles::has_default_display(&preset_of(&machines, o), o),
                     Ok,
                 ) {
                     Ok(shown) => shown,
@@ -534,8 +523,7 @@ impl Core {
                     label: origami_machine::listing::build_label(o),
                     engine: id.clone(),
                     product: o.product.clone(),
-                    topology: o.topology.clone(),
-                    topology_name: vocabulary::get().arrangement_label(&o.topology).into(),
+                    product_label: vocabulary::get().product_label(&o.product).into(),
                     has_display,
                     runs_irix: vocabulary::get().runs_irix(&o.product),
                     nodes: o.nodes,
@@ -606,14 +594,9 @@ impl Core {
             let legacy = is_legacy(&path);
             out.push(match origami_machine::read_machine(&path) {
                 Ok(file) => {
-                    let topology_name = file
-                        .machine
-                        .topology
-                        .as_deref()
-                        .map(|t| vocabulary::get().arrangement_label(t).to_string());
-                    let product_label = vocabulary::get()
-                        .product_label(&file.machine.model, file.machine.topology.as_deref())
-                        .to_string();
+                    let product_label = vocabulary::get().product_label(&file.machine.product);
+                    let product_label = product_label.to_string();
+                    let nodes = file.machine.boards().count() as u32;
                     let memory_per_node_mib = file
                         .machine
                         .memory_per_node
@@ -624,22 +607,20 @@ impl Core {
                     let start_problem = self.listed_start_problem(&key, state);
                     let has_display = file.has_display();
                     MachineSummary {
-                        runs_irix: vocabulary::get().runs_irix(&file.machine.model),
+                        runs_irix: vocabulary::get().runs_irix(&file.machine.product),
                         key,
                         name,
                         cards: super::summary_cards(
-                            topology_name.as_deref().unwrap_or(&product_label),
-                            file.machine.nodes,
+                            &product_label,
+                            nodes,
                             memory_per_node_mib,
                             system_disk.as_deref(),
                         ),
                         system_disk,
                         product_label,
-                        product: file.machine.model,
-                        topology_name,
+                        product: file.machine.product,
                         has_display,
-                        topology: file.machine.topology,
-                        nodes: file.machine.nodes,
+                        nodes,
                         memory_per_node_mib,
                         state,
                         problem: None,
@@ -655,8 +636,6 @@ impl Core {
                         name,
                         product: String::new(),
                         product_label: String::new(),
-                        topology: None,
-                        topology_name: None,
                         cards: Vec::new(),
                         has_display: false,
                         runs_irix: false,
@@ -894,7 +873,6 @@ impl Core {
                     Some(SystemDisk::Ready { name }) => Some(super::ready::acquire(
                         name,
                         &offering.product,
-                        &offering.topology,
                         &dir,
                         inner.config.cache_dir.as_deref(),
                         control,

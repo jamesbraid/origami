@@ -394,7 +394,7 @@ mod tests {
     fn explicit_blank_mac_is_rejected_but_omitted_mac_is_derived() {
         let engine = FakeEngine::new();
         let machines = engine.describe().unwrap();
-        let offer = &machines.configurations()[0];
+        let offer = &machines.builds[0];
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("machine");
         let mut spec = crate::MachineSpec::new(&dir, "");

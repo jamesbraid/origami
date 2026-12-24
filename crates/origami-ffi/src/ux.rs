@@ -87,8 +87,6 @@ fn summary_in(m: OrigamiMachineSummary) -> f::MachineSummary {
         name: m.name,
         product: m.product,
         product_label: m.product_label,
-        topology: m.topology,
-        topology_name: m.topology_name,
         cards: vec![],
         has_display: m.has_display,
         runs_irix: m.runs_irix,

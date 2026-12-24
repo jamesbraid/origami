@@ -325,7 +325,7 @@ fn a_machine_without_a_topology_takes_the_one_it_ran_on() {
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
-    assert!(text.contains("arrangement = \"origin2000-rack\""), "{text}");
+    assert!(text.contains("product = \"origin2000-rack\""), "{text}");
     assert_eq!(
         fs::read(machine.join("state/node3-flash.raw")).unwrap(),
         [4; 1048576]
@@ -1083,7 +1083,7 @@ fn stored_machine(
 }
 
 /// One stored machine and what it becomes: the topology and board it was
-/// written with, and the topology and processor it must read as now.
+/// written with, and the product and processor it must read as now.
 struct Case {
     id: &'static str,
     topology: &'static str,
@@ -1109,6 +1109,14 @@ const fn case(
     }
 }
 
+/// With the processor that is what an IP59 board was a topology for.
+const fn ip59(case: Case) -> Case {
+    Case {
+        now_processor: Some("r16000-1000mhz-16mb"),
+        ..case
+    }
+}
+
 /// Every name a machine made by 0.5.1, or by the version 2 port of the
 /// launcher that wrote `board`, can hold.
 const UPGRADES: &[Case] = &[
@@ -1117,89 +1125,74 @@ const UPGRADES: &[Case] = &[
         "tezro-ip53.4.r16000-700mhz-4mb",
         "tezro-tower-multi",
         None,
-        "tezro-ip53",
+        "tezro",
     ),
     case(
         "tezro-ip53.2.r16000-700mhz-4mb",
         "tezro-deskside-700mhz-4mib-serial-trial",
         None,
-        "tezro-ip53",
+        "tezro",
     ),
-    case(
-        "tezro-one-processor.1",
-        "tezro-tower-one",
-        None,
-        "tezro-one-processor",
-    ),
+    case("tezro-one-processor.1", "tezro-tower-one", None, "tezro"),
     case(
         "tezro-rack-ip53.4.r16000-700mhz-4mb",
         "tezro-rack",
         None,
-        "tezro-rack-ip53",
+        "tezro-rack",
     ),
     case(
         "tezro-rack-ip53.4.r16000-700mhz-4mb",
         "tezro-rack-base",
         None,
-        "tezro-rack-ip53",
+        "tezro-rack",
     ),
-    case("onyx350-ip53.4", "onyx350-compat", None, "onyx350-ip53"),
+    case("onyx350-ip53.4", "onyx350-compat", None, "onyx350"),
     case(
         "origin350-ip53.4.r16000-700mhz-4mb",
         "origin350",
         None,
-        "origin350-ip53",
+        "origin350",
     ),
-    case(
-        "origin3900-ip53.4-4-4-4",
-        "origin3900",
-        None,
-        "origin3900-ip53",
-    ),
+    case("origin3900-ip53.4-4-4-4", "origin3900", None, "origin3900"),
     // An intermediate list's board in the name.
-    case("tezro-ip59.4", "tezro-tower-multi-ip59", None, "tezro-ip59"),
+    ip59(case(
+        "tezro-ip59.4",
+        "tezro-tower-multi-ip59",
+        None,
+        "tezro",
+    )),
     case("onyx4.4", "onyx4-host-ip59", None, "onyx4"),
     // The version 2 list: one name and a node board, IP53 where none is stored.
-    case(
-        "tezro-ip53.4.r16000-700mhz-4mb",
-        "tezro",
-        None,
-        "tezro-ip53",
-    ),
+    case("tezro-ip53.4.r16000-700mhz-4mb", "tezro", None, "tezro"),
     case(
         "tezro-ip53.2.r16000-700mhz-4mb",
         "tezro",
         Some("ip53"),
-        "tezro-ip53",
-    ),
-    case(
-        "tezro-one-processor.1",
         "tezro",
-        Some("ip53"),
-        "tezro-one-processor",
     ),
-    case("tezro-ip59.4", "tezro", Some("ip59"), "tezro-ip59"),
-    case("tezro-ip59.2", "tezro", Some("ip59"), "tezro-ip59"),
-    case(
+    case("tezro-one-processor.1", "tezro", Some("ip53"), "tezro"),
+    ip59(case("tezro-ip59.4", "tezro", Some("ip59"), "tezro")),
+    ip59(case("tezro-ip59.2", "tezro", Some("ip59"), "tezro")),
+    ip59(case(
         "tezro-rack-ip59.4",
         "tezro-rack",
         Some("ip59"),
-        "tezro-rack-ip59",
-    ),
-    case("onyx350-ip53.4", "onyx350", None, "onyx350-ip53"),
-    case("onyx350-ip59.4", "onyx350", Some("ip59"), "onyx350-ip59"),
-    case(
+        "tezro-rack",
+    )),
+    case("onyx350-ip53.4", "onyx350", None, "onyx350"),
+    ip59(case("onyx350-ip59.4", "onyx350", Some("ip59"), "onyx350")),
+    ip59(case(
         "origin350-ip59.4",
         "origin350",
         Some("ip59"),
-        "origin350-ip59",
-    ),
-    case(
+        "origin350",
+    )),
+    ip59(case(
         "origin3900-ip59.4-4-4-4",
         "origin3900",
         Some("ip59"),
-        "origin3900-ip59",
-    ),
+        "origin3900",
+    )),
     case("onyx4.4", "onyx4-host", Some("ip59"), "onyx4"),
     // The Origin 3000 clock topologies are processor modules now.
     Case {
@@ -1256,7 +1249,7 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
         let renamed = case.now != case.topology;
 
         let output = origami(root.path(), &["config", "validate", "-m", path]);
-        if renamed || case.board.is_some() {
+        if case.board.is_some() {
             // The machine list no longer reads this file as it is, and the
             // refusal says how to move on.
             assert!(!output.status.success(), "{name}");
@@ -1300,8 +1293,7 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
         assert!(!stdout.contains("the guest sees"), "{name}: {stdout}");
         let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
         let table: toml::Table = text.parse().unwrap();
-        let arrangement = table.get("arrangement").unwrap_or(&table["product"]);
-        assert_eq!(arrangement.as_str(), Some(case.now), "{name}: {text}");
+        assert_eq!(table["product"].as_str(), Some(case.now), "{name}: {text}");
         match case.now_processor {
             Some(id) => assert!(
                 text.contains(&format!("processor = \"{id}\"")),
@@ -1328,6 +1320,41 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
             "{name}"
         );
     }
+}
+
+/// The released format named a line `ioc3_b`. A machine that lists its modules
+/// names it, and its storage, by the module.
+#[test]
+fn an_origin200_with_gigachannel_keeps_its_console_and_storage() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("giga");
+    let id = "origin200-gigachannel.1.r10000-180mhz-1mb";
+    let console = "console = \"ioc3_b\"\n";
+    let toml = stored_machine(id, "origin200-gigachannel", None, None, console);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("machine.toml"), toml).unwrap();
+    catalogue_state(&dir, id);
+    let flash = fs::read(dir.join("state/node0-flash.raw")).unwrap();
+    let path = dir.to_str().unwrap();
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
+    assert!(
+        stderr(&output).contains("origami config upgrade"),
+        "{}",
+        stderr(&output)
+    );
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("older Origami releases can read"),
+        "{stdout}"
+    );
+    let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
+    assert!(text.contains("console = \"0/ioc3_b\""), "{text}");
+    let now = fs::read(dir.join("state/0-node0-flash.raw")).unwrap();
+    assert_eq!(now, flash);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
+    assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]
@@ -1413,43 +1440,6 @@ fn removed_topologies_and_inputs_are_refused_with_their_reason() {
         }
         assert_eq!(fs::read(dir.join("machine.toml")).unwrap(), before);
     }
-}
-
-#[test]
-fn an_unreleased_builds_identity_serial_becomes_the_emu_id() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("o200");
-    fs::create_dir_all(dir.join("logs")).unwrap();
-    fs::write(
-        dir.join("machine.toml"),
-        include_str!("../fixtures/machines/format4-quirk-identity-serial.toml"),
-    )
-    .unwrap();
-    catalogue_state(&dir, "origin200.1.r10000-180mhz-1mb");
-    let path = dir.to_str().unwrap();
-    // Until it is upgraded the file is refused, naming the command.
-    let output = origami(root.path(), &["config", "show", "-m", path]);
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("[identity] serial")
-            && stderr(&output).contains("origami config upgrade"),
-        "{}",
-        stderr(&output)
-    );
-    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("[identity] serial 42 is now emu-id 42"),
-        "{stdout}"
-    );
-    let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
-    assert!(text.contains("emu-id = 42"), "{text}");
-    assert!(!text.contains("serial ="), "{text}");
-    assert!(text.contains("mac = \"08:00:69:e1:02:a0\""), "{text}");
-    let output = origami(root.path(), &["config", "show", "-m", path]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("emu-id: 42\n"));
 }
 
 /// The files under `dir` except the lock an upgrade takes.

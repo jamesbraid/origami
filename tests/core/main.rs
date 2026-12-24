@@ -225,7 +225,7 @@ fn processor_memory_and_settings_change_after_creation() {
     ];
     apply_changes(&engine(), &dir, &changes).unwrap();
     let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
-    assert!(text.contains("processors = [2]"), "{text}");
+    assert!(text.contains("processors = 2"), "{text}");
     assert!(text.contains("memory_per_node = \"192MiB\""), "{text}");
     assert!(text.contains("prid = \"0xe24\""), "{text}");
     // Repeating them changes nothing, and a later setting keeps the earlier.
@@ -308,7 +308,7 @@ fn iris_machine(iris: &IrisEngine, id: &str) -> PathBuf {
     let machines = iris.describe().unwrap();
     let build = machines.configuration(&id.parse().unwrap()).unwrap();
     let request = Default::default();
-    let pipes = graphics::select(&machines, &build.topology, build.nodes, &request).unwrap();
+    let pipes = graphics::select(&build, &request).unwrap();
     create_configured(&dir, &build, &init, None, None, pipes, Default::default()).unwrap();
     switch(&dir, "iris");
     dir
@@ -390,7 +390,7 @@ fn a_console_iris_serves_on_tcp_is_a_problem_only_with_private_sockets() {
     let private = IrisEngine::with_options("origami", options);
     for (id, private_only) in [
         ("fuel.1", true),
-        ("tezro-ip53.4", true),
+        ("tezro.4", true),
         ("origin3200.1", true),
         ("onyx3000.1-1", true),
         ("octane.1", false),

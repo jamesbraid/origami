@@ -2,97 +2,71 @@
 
 use crate::runtime;
 use crate::test_machines;
-use origami_machine::{preset, Build, Machine, MachineFile, Network};
-use std::collections::BTreeMap;
+use origami_machine::{model, preset, Build, MachineFile};
 use std::path::Path;
 
-fn file(o: &Build) -> MachineFile {
-    MachineFile {
-        format: origami_machine::MACHINE_FORMAT,
-        machine: Machine {
-            model: o.product.clone(),
-            topology: Some(o.topology.clone()),
-            population: o.cpus_per_node.clone(),
-            inputs: BTreeMap::new(),
-            nodes: o.nodes,
-            cpus_per_node: o.cpus_per_node[0],
-            processor: None,
-            memory_per_node: format!("{}MiB", o.memory.default),
-            console: None,
-            rtc: None,
-        },
-        identity: None,
-        network: Network::default(),
-        pipe: vec![],
-        drive: vec![],
-        board: vec![],
-        part: vec![],
-        share: vec![],
-        port: vec![],
-        firmware: None,
-        firstboot: None,
-        engine: origami_machine::model::EngineChoice::qemu(&[]),
+fn file(build: &Build) -> MachineFile {
+    model::Machine::from_build(build, None, None, vec![], Default::default()).to_file()
+}
+
+/// The argument that follows `name`.
+fn option(args: &[String], name: &str) -> Option<String> {
+    let mut pairs = args.windows(2);
+    pairs.find(|p| p[0] == name).map(|p| p[1].clone())
+}
+
+#[test]
+fn a_standard_machine_is_asked_for_by_its_size() {
+    let machines = test_machines();
+    for (id, machine) in [
+        (
+            "octane.1",
+            "octane,processor=r10000-195mhz-1mb,nodes=1,population=1,",
+        ),
+        (
+            "onyx2-rack.2-1",
+            "onyx2-rack,processor=r10000-180mhz-1mb,nodes=2,population=2:1,",
+        ),
+    ] {
+        let build = &crate::test_build(&machines, id);
+        let display = runtime::Display::Vnc { port: 5901 };
+        let dir = Path::new("/machine");
+        let args = runtime::arguments(&machines, dir, &file(build), build, display).unwrap();
+        let given = option(&args, "-M").unwrap();
+        assert!(given.starts_with(machine), "{given}");
+        assert_eq!(option(&args, "-smp").unwrap(), build.cpus.to_string());
+        // The processor module brings the CPU.
+        assert_eq!(option(&args, "-cpu"), None);
     }
 }
 
 #[test]
-fn octane_uses_embedded_network_and_no_population() {
+fn a_listed_machine_is_asked_for_module_by_module() {
     let machines = test_machines();
-    let o = &preset(&machines, "octane-impact").unwrap();
-    let args = runtime::arguments(
-        &machines,
-        Path::new("/machine"),
-        &file(o),
-        o,
-        runtime::Display::Vnc { port: 5901 },
-    )
-    .unwrap();
-    let machine = &args.windows(2).find(|p| p[0] == "-M").unwrap()[1];
-    assert!(
-        machine.starts_with("octane,topology=octane,nodes=1,"),
-        "{machine}"
-    );
-    assert!(!machine.contains("population="), "{machine}");
-    assert!(args.contains(&"nic,model=sgi-ioc3-eth,netdev=net0".into()));
-}
-
-#[test]
-fn heterogeneous_cpu_populations_are_explicit() {
-    let machines = test_machines();
-    for o in machines.configurations().iter() {
-        let f = file(o);
-        let args = runtime::arguments(
-            &machines,
-            Path::new("/machine"),
-            &f,
-            o,
-            runtime::Display::None,
-        )
-        .unwrap();
-        assert!(args
-            .windows(2)
-            .any(|p| p[0] == "-smp" && p[1] == o.cpus.to_string()));
-        // The O2, O2+, Octanes, Indigo and Magnum have no node count to populate.
-        if matches!(
-            o.product.as_str(),
-            "o2" | "o2plus" | "octane" | "octane2" | "indigo" | "magnum"
-        ) {
-            assert!(!args.iter().any(|a| a.contains("population")), "{}", o.id);
-        } else {
-            let counts = o
-                .cpus_per_node
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(":");
-            assert!(args
-                .iter()
-                .any(|a| a.contains(&format!("population={counts}"))));
-            assert!(args
-                .iter()
-                .any(|a| a.contains(&format!("nodes={}", o.nodes))));
-        }
+    let build = machines.builds.iter();
+    let mut build = build.filter(|b| b.listed && b.product == "origin3400");
+    let mut build = build.next().unwrap().clone();
+    build.cabled = true;
+    let build = &build;
+    let dir = Path::new("/machine");
+    let display = runtime::Display::None;
+    let args = runtime::arguments(&machines, dir, &file(build), build, display).unwrap();
+    let given = option(&args, "-M").unwrap();
+    for part in [
+        "origin3400,processor=r12000-400mhz-8mb,modules.0.type=c-brick,modules.0.at=001c10,",
+        ",modules.0.nodes.0=4,modules.1.type=i-brick,modules.1.at=001i14,",
+        ",modules.3.at=001c04,modules.3.nodes.0=2,",
+        ",cables.0.ends.0=001c10/link,cables.0.ends.1=001r19/2,",
+        // QEMU numbers the flash through the machine; the file is the C-brick's.
+        ",node1-flash=node1-flash",
+    ] {
+        assert!(given.contains(part), "{part} in {given}");
     }
+    assert_eq!(option(&args, "-smp").unwrap(), "6");
+    let flash = "node-name=node1-flash,file.driver=file,\
+                 file.filename=/machine/state/001c04-node0-flash.raw";
+    let mut paths = args.iter().map(|arg| arg.replace('\\', "/"));
+    assert!(paths.any(|arg| arg.contains(flash)), "{args:?}");
 }
 
 #[test]
@@ -104,12 +78,7 @@ fn settings_go_to_their_target() {
     let record = record.display().to_string();
     let o = &preset(&machines, "fuel-1").unwrap();
     let mut f = file(o);
-    let option = |args: &[String], name: &str| {
-        args.windows(2)
-            .find(|p| p[0] == name)
-            .map(|p| p[1].clone())
-            .unwrap()
-    };
+    let option = |args: &[String], name: &str| option(args, name).unwrap_or_default();
     let args = runtime::arguments(
         &machines,
         Path::new("/machine"),
@@ -119,7 +88,7 @@ fn settings_go_to_their_target() {
     )
     .unwrap();
     assert!(!option(&args, "-M").contains("board-id-word"));
-    assert_eq!(option(&args, "-cpu"), o.processor.part);
+    assert_eq!(option(&args, "-cpu"), "");
     f.machine.inputs = [
         ("board-id-word", "0x4000"),
         ("l1-revision", "1.2.3"),

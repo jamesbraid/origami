@@ -45,7 +45,6 @@ use std::time::{Duration, Instant};
 pub struct AndroidLaunchContract {
     pub engine: String,
     pub product: String,
-    pub topology: Option<String>,
     pub nodes: u32,
     pub memory_per_node_mib: u32,
 }
@@ -55,8 +54,7 @@ impl AndroidLaunchContract {
         Self {
             engine: model.engine.id.clone(),
             product: model.product.clone(),
-            topology: model.topology.clone(),
-            nodes: model.nodes,
+            nodes: model.boards().count() as u32,
             memory_per_node_mib: model.memory.per_node_mib,
         }
     }
@@ -494,7 +492,7 @@ impl Engine for RunnerEngine {
         let machines = self.inner.describe()?;
         let file = m.to_file();
         let build = &machines.build(&file.machine)?;
-        let heads = runtime::head_devices(&machines, build, &file);
+        let heads = runtime::head_devices(build, &file);
         let mut payload = serde_json::json!({ "heads": heads });
         if self.check_admission {
             payload["android_admission"] =
@@ -1856,13 +1854,13 @@ mod tests {
         changed_memory.machine.memory_per_node = "1024MiB".into();
         assert!(verify_android_launch_contract(&contract, &machines, &changed_memory).is_err());
         let mut changed_product = file.clone();
-        changed_product.machine.model = "o2".into();
+        changed_product.machine.product = "o2".into();
         assert!(verify_android_launch_contract(&contract, &machines, &changed_product).is_err());
         let mut changed_engine = file.clone();
         changed_engine.engine.id = "iris".into();
         assert!(verify_android_launch_contract(&contract, &machines, &changed_engine).is_err());
         let mut changed_nodes = file.clone();
-        changed_nodes.machine.nodes = 2;
+        changed_nodes.machine.nodes.push(1);
         assert!(verify_android_launch_contract(&contract, &machines, &changed_nodes).is_err());
     }
 

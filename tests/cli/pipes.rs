@@ -107,8 +107,7 @@ fn an_onyx2_rack_gets_the_second_node_its_second_pipe_needs() {
     let output = origami(root, &args("2")).unwrap();
     assert!(output.contains("2 graphics pipes need 2 nodes"), "{output}");
     let file = origami_machine::read_machine(&machine).unwrap();
-    assert_eq!(file.machine.nodes, 2);
-    assert_eq!(file.machine.population, [1, 1]);
+    assert_eq!(file.machine.nodes, [1, 1]);
     let slots: Vec<_> = file.pipe.iter().map(|pipe| pipe.slot.as_str()).collect();
     assert_eq!(slots, ["io3", "io7"]);
     origami(root, &["config", "validate", "-m", dir]).unwrap();

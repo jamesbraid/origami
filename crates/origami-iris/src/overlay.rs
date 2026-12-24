@@ -582,7 +582,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("state")).unwrap();
         std::fs::write(dir.path().join("base.chd"), b"base").unwrap();
         let machines = crate::describe::description(crate::describe::Iris::Linked);
-        let build = &machines.configurations()[0];
+        let build = &machines.builds[0];
         let mut file = origami_machine::model::Machine::from_build(
             build,
             None,
@@ -620,7 +620,7 @@ mod tests {
         std::fs::write(dir.path().join("base.chd"), b"base").unwrap();
         let machines = crate::describe::description(crate::describe::Iris::Linked);
         let mut file = origami_machine::model::Machine::from_build(
-            &machines.configurations()[0],
+            &machines.builds[0],
             None,
             None,
             vec![],
@@ -664,7 +664,7 @@ mod tests {
         old.mark_attached().unwrap();
         let machines = crate::describe::description(crate::describe::Iris::Linked);
         let mut file = origami_machine::model::Machine::from_build(
-            &machines.configurations()[0],
+            &machines.builds[0],
             None,
             None,
             vec![],
@@ -792,7 +792,7 @@ mod tests {
         std::fs::create_dir(dir.join("state")).unwrap();
         let machines = crate::describe::description(crate::describe::Iris::Linked);
         let mut file = origami_machine::model::Machine::from_build(
-            &machines.configurations()[0],
+            &machines.builds[0],
             None,
             None,
             vec![],

@@ -2,13 +2,14 @@
 //! that has it build one of those machines.
 
 use crate::ENGINE;
-use origami_machine::describe::{Problem, Store, Topology};
+use origami_machine::describe::{Ask, MachineType, Problem, Request};
 use origami_machine::model::Machine;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
-use origami_machine::{settings, vocabulary, Build, Description, Result};
+use origami_machine::{settings, vocabulary, Build, Cable, Description, Module, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout};
@@ -18,6 +19,9 @@ use std::time::Duration;
 pub const DEFAULT_ARCH: &str = "mips64";
 
 const BOOT_PROM: &str = "boot-prom";
+
+/// The form of the machine list this Origami asks QEMU for.
+const SCHEMA: u32 = 5;
 
 /// Platform executable filename for `qemu-system-<arch>`.
 pub fn qemu_binary_name(arch: &str) -> String {
@@ -31,40 +35,66 @@ pub fn qemu_binary_name(arch: &str) -> String {
 
 /// What a launch gives QEMU to have it build a machine.
 pub struct LaunchData {
-    /// The start of the `-M` value: the machine type and its arrangement.
+    /// The start of the `-M` value: the machine type and what it is made of.
     pub machine_options: String,
-    /// The same for the init tool.
-    pub init_options: String,
+    /// The init tool's arguments that name the machine.
+    pub init_arguments: Vec<String>,
     /// Machine options that follow the machine's own settings.
     pub fixed_options: String,
     /// What follows an image given as a machine property.
     pub image_geometry: String,
+    /// Whether QEMU has to be told the CPU, which a processor module brings.
+    pub names_cpu: bool,
 }
 
 pub fn launch_data(build: &Build) -> Result<LaunchData> {
     if let Some(data) = crate::describe_v3::launch_data(build)? {
         return Ok(data);
     }
-    let options = format!(
-        "{},topology={},nodes={},population={},processor={}",
-        build.machine,
-        build.topology,
-        build.nodes,
-        build.population(),
-        build.processor.id
-    );
+    let options = machine_options(build);
+    let smp = build.cpus.to_string();
     Ok(LaunchData {
-        init_options: options.clone(),
+        init_arguments: vec!["--machine".into(), options.clone(), "--smp".into(), smp],
         machine_options: options,
         fixed_options: String::new(),
         image_geometry: String::new(),
+        names_cpu: false,
     })
+}
+
+fn machine_options(build: &Build) -> String {
+    let mut options = format!("{},processor={}", build.product, build.processor.id);
+    if !build.listed {
+        let population = build.population();
+        write!(options, ",nodes={},population={population}", build.nodes).unwrap();
+        return options;
+    }
+    for (index, module) in build.modules.iter().enumerate() {
+        let key = format!("modules.{index}");
+        write!(
+            options,
+            ",{key}.type={},{key}.at={}",
+            module.kind, module.at
+        )
+        .unwrap();
+        for (board, node) in module.nodes.iter().enumerate() {
+            write!(options, ",{key}.nodes.{board}={}", node).unwrap();
+        }
+        if let Some(partition) = module.partition {
+            write!(options, ",{key}.partition={partition}").unwrap();
+        }
+    }
+    for (index, Cable { ends: [one, other] }) in build.request().cables.iter().enumerate() {
+        let key = format!("cables.{index}.ends");
+        write!(options, ",{key}.0={one},{key}.1={other}").unwrap();
+    }
+    options
 }
 
 /// Whether a runner whose sockets are private gives the machine user
 /// networking, IPv6 off. Only the Octanes have been run so.
 pub fn private_user_network(build: &Build) -> bool {
-    matches!(build.machine.as_str(), "octane" | "octane2")
+    matches!(build.product.as_str(), "octane" | "octane2")
 }
 
 type Qmp = qapi::Qmp<qapi::Stream<BufReader<ChildStdout>, ChildStdin>>;
@@ -83,16 +113,15 @@ pub fn load(qemu: &Path) -> Result<Description> {
     let mut machines = read(&reply).map_err(|error| cannot(error.to_string()))?;
     if crate::describe_v3::is_v3(&reply) {
         // This version lists every program's machines, installed or not.
-        let (have, lack) = std::mem::take(&mut machines.topologies)
-            .into_iter()
-            .partition(|topology| has_program(qemu, &topology.target));
-        machines.topologies = have;
-        for topology in lack {
-            let program = qemu_binary_name(&topology.target);
+        let absent = |target: &str| !has_program(qemu, target);
+        for machine in machines.machines.iter().filter(|m| absent(&m.target)) {
+            let program = qemu_binary_name(&machine.target);
             if !machines.absent_programs.contains(&program) {
                 machines.absent_programs.push(program);
             }
         }
+        machines.machines.retain(|machine| !absent(&machine.target));
+        machines.builds.retain(|build| !absent(&build.target));
         return Ok(machines);
     }
     for arch in ["ia64", "mips64el", "x86_64"] {
@@ -114,6 +143,10 @@ pub fn load(qemu: &Path) -> Result<Description> {
             _ => (),
         }
     }
+    let qemu = qemu.to_path_buf();
+    machines.ask = Some(Ask::new(move |machine, request| {
+        configuration(&qemu, machine, request)
+    }));
     Ok(machines)
 }
 
@@ -137,52 +170,75 @@ fn has_program(qemu: &Path, arch: &str) -> bool {
 
 fn ask(qemu: &Path, limit: Option<Duration>) -> std::result::Result<Value, String> {
     ask_machineless(qemu, limit, |qmp| {
-        qmp.execute(&QuerySgiMachines {}).map_err(|e| e.to_string())
+        let reply = qmp.execute(&QuerySgiMachines {});
+        let mut reply = reply.map_err(|error| error.to_string())?;
+        if is_schema_5(&reply) {
+            reply["configurations"] = standard_machines(qmp, &reply)?.into();
+        }
+        Ok(reply)
     })
 }
 
-/// Why `qemu` would not build the machine, in its own judgement. A QEMU
-/// without the command is one whose description says all it knows.
-pub fn check(qemu: &Path, machine: &Machine, build: &Build) -> Vec<Problem> {
-    #[derive(Deserialize)]
-    struct Reply {
-        problems: Vec<Problem>,
-    }
-    let names = &vocabulary::get().qemu;
-    let query = CheckSgiMachine {
-        machine: build.machine.clone(),
-        topology: build.topology.clone(),
-        population: build.cpus_per_node.clone(),
-        processor: build.processor.id.clone(),
-        memory_per_node_mib: machine.memory.per_node_mib,
-        graphics: machine
-            .graphics
-            .iter()
-            .map(|pipe| json!({"slot": pipe.slot, "family": pipe.family, "product": pipe.product}))
-            .collect(),
-        boards: machine
-            .boards
-            .iter()
-            .map(|board| json!({"slot": board.slot, "product": names.board_name(&board.board)}))
-            .collect(),
-    };
-    let limit = Some(crate::runtime::PROBE_TIMEOUT);
-    let reply = ask_machineless(qemu, limit, |qmp| match qmp.execute(&query) {
-        Err(qapi::ExecuteError::Qapi(error))
-            if error.class == qapi::ErrorClass::CommandNotFound =>
-        {
-            Ok(json!({"problems": []}))
+fn is_schema_5(reply: &Value) -> bool {
+    reply["schema"]["major"] == SCHEMA
+}
+
+/// Every machine in `reply` in each of its sizes with each of its processors.
+fn standard_machines(qmp: &mut Qmp, reply: &Value) -> std::result::Result<Vec<Value>, String> {
+    let mut found = vec![];
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    for machine in list(&reply["machines"]) {
+        let name = machine["name"].as_str().unwrap_or_default();
+        for size in list(&machine["sizes"]) {
+            let count = |key: &str| size[key].as_u64().map(|count| count as u32);
+            for processor in list(&machine["processors"]) {
+                let query = CheckSgiMachine {
+                    machine: name.into(),
+                    smp: count("smp"),
+                    nodes: count("nodes"),
+                    processor: processor["id"].as_str().map(str::to_string),
+                    ..Default::default()
+                };
+                // Not every size takes every processor.
+                found.extend(query.answer(qmp)?.configuration);
+            }
         }
-        reply => reply.map_err(|error| error.to_string()),
-    });
-    let problems = reply.and_then(|reply| {
-        let reply: Reply = serde_json::from_value(reply).map_err(|error| error.to_string())?;
-        Ok(reply.problems)
-    });
-    problems.unwrap_or_else(|error| {
-        let message = format!("cannot ask {} about the machine: {error}", qemu.display());
-        vec![Problem::new("engine", "system", message)]
-    })
+    }
+    Ok(found)
+}
+
+/// The configuration of the machine `request` asks for, from the program that
+/// has `machine`.
+fn configuration(
+    qemu: &Path,
+    machine: &MachineType,
+    request: &Request,
+) -> std::result::Result<Value, Vec<Problem>> {
+    let qemu = program_for(qemu, &machine.target);
+    let reply = CheckSgiMachine::of(request).ask(&qemu);
+    let reply = reply.map_err(|problem| vec![problem])?;
+    match reply.configuration {
+        Some(configuration) if reply.problems.is_empty() => Ok(configuration),
+        _ => Err(reply.problems),
+    }
+}
+
+/// Why `qemu` would not build the machine, in its own judgement.
+pub fn check(qemu: &Path, machine: &Machine, build: &Build) -> Vec<Problem> {
+    let names = &vocabulary::get().qemu;
+    let pipes = machine.graphics.iter();
+    let pipe = |pipe: &origami_machine::graphics::Pipe| json!({"slot": pipe.slot, "family": pipe.family, "product": pipe.product});
+    let boards = machine.boards.iter();
+    let board = |board: &origami_machine::OptionBoard| json!({"slot": board.slot, "product": names.board_name(&board.board)});
+    let query = CheckSgiMachine {
+        memory_per_node_mib: Some(machine.memory.per_node_mib),
+        graphics: pipes.map(pipe).collect(),
+        boards: boards.map(board).collect(),
+        ..CheckSgiMachine::of(&build.request())
+    };
+    query
+        .ask(qemu)
+        .map_or_else(|problem| vec![problem], |reply| reply.problems)
 }
 
 const ANDROID_QEMU_PROGRAM: &str = "lib/arm64-v8a/libqemu-system-mips64.so";
@@ -472,16 +528,67 @@ fn without_sigpipe<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-#[derive(serde::Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct CheckSgiMachine {
     machine: String,
-    topology: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smp: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nodes: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     population: Vec<u32>,
-    processor: String,
-    memory_per_node_mib: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    processor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_per_node_mib: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    modules: Vec<Module>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cables: Vec<Cable>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     graphics: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     boards: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct Checked {
+    problems: Vec<Problem>,
+    configuration: Option<Value>,
+}
+
+impl CheckSgiMachine {
+    fn of(request: &Request) -> Self {
+        Self {
+            machine: request.product.clone(),
+            population: request.population.clone(),
+            processor: request.processor.clone(),
+            modules: request.modules.clone(),
+            cables: request.cables.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn answer(&self, qmp: &mut Qmp) -> std::result::Result<Checked, String> {
+        let reply = qmp.execute(self).map_err(|error| error.to_string())?;
+        let mut reply: Checked = serde_json::from_value(reply).map_err(|e| e.to_string())?;
+        if let Some(configuration) = &mut reply.configuration {
+            configuration["machine"] = self.machine.as_str().into();
+        }
+        Ok(reply)
+    }
+
+    /// The answer of the program `qemu`, or that there was none.
+    fn ask(&self, qemu: &Path) -> std::result::Result<Checked, Problem> {
+        let limit = Some(crate::runtime::PROBE_TIMEOUT);
+        let mut reply = ask_machineless(qemu, limit, |qmp| self.answer(qmp)).map_err(|error| {
+            let message = format!("cannot ask {} about the machine: {error}", qemu.display());
+            Problem::new("engine", "system", message)
+        })?;
+        reply.configuration.iter_mut().for_each(keep_prom);
+        Ok(reply)
+    }
 }
 
 impl qapi::Command for CheckSgiMachine {
@@ -502,24 +609,35 @@ impl qapi::Command for QuerySgiMachines {
 /// The description in QEMU's `reply`, of either version this Origami reads.
 pub fn read(reply: &Value) -> Result<Description> {
     use crate::describe_v3;
-    let mut machines = if describe_v3::is_v3(reply) {
-        describe_v3::read(reply)?
-    } else if let Some(version) = reply.get("version") {
+    let mut reply = if describe_v3::is_v3(reply) {
+        describe_v3::convert(reply)?
+    } else if is_schema_5(reply) {
+        reply.clone()
+    } else {
+        let version = [&reply["version"], &reply["schema"]["major"]];
+        let version = version.into_iter().find(|version| !version.is_null());
         return Err(format!(
-            "it reports machine list version {version}, but this Origami reads version {} \
-             and schema 4; use the QEMU it was built with",
-            describe_v3::VERSION
+            "it reports machine list version {}, but this Origami reads versions {} and \
+             {SCHEMA}; use the QEMU it was built with",
+            version.unwrap_or(&Value::Null),
+            describe_v3::VERSION,
         )
         .into());
-    } else {
-        Description::read(ENGINE, reply.clone())?
     };
-    machines.identity = settings::IDENTITY.map(String::from).to_vec();
-    for topology in &mut machines.topologies {
-        keep_prom(topology);
+    let list = |value: &mut Value| value.as_array_mut().map(std::mem::take).unwrap_or_default();
+    let mut machines = list(&mut reply["machines"]);
+    for machine in &mut machines {
         // QEMU says which machines have USB ports; most have PS/2 ports too.
-        topology.usb_input &= vocabulary::get().usb_input_only(&topology.machine);
+        let usb_only = machine["name"].as_str();
+        let usb_only = usb_only.is_some_and(|name| vocabulary::get().usb_input_only(name));
+        machine["usb-input"] = (usb_only && machine["usb-input"] == true).into();
     }
+    reply["machines"] = machines.into();
+    let mut configurations = list(&mut reply["configurations"]);
+    configurations.iter_mut().for_each(keep_prom);
+    reply["configurations"] = configurations.into();
+    let mut machines = Description::read(ENGINE, reply)?;
+    machines.identity = settings::IDENTITY.map(String::from).to_vec();
     for property in &mut machines.properties {
         property.refused = crate::settings::refusal(property);
     }
@@ -530,49 +648,56 @@ pub fn read(reply: &Value) -> Result<Description> {
 /// A `-global` cannot change what a pipe's own `-device` spells out, so a
 /// setting for such a property would be taken and do nothing.
 fn drop_pipe_settings(machines: &mut Description) {
-    let pipes = machines
-        .topologies
-        .iter()
-        .filter_map(|t| t.graphics.as_ref());
+    let pipes = machines.builds.iter().filter_map(|b| b.graphics.as_ref());
     let slots = pipes.flat_map(|graphics| &graphics.slots);
     let families: Vec<_> = slots.flat_map(|slot| &slot.families).collect();
-    let (dropped, kept) = std::mem::take(&mut machines.properties)
-        .into_iter()
-        .partition(|property| crate::settings::spelled_by_pipe(property, &families));
-    machines.properties = kept;
-    let dropped: Vec<origami_machine::settings::Definition> = dropped;
-    for topology in &mut machines.topologies {
-        let processors = topology.processors.iter_mut().map(|p| &mut p.properties);
-        for uses in processors.chain([&mut topology.properties]) {
-            uses.retain(|used| !dropped.iter().any(|d| d.name == used.name));
-        }
+    let properties = &mut machines.properties;
+    properties.retain(|property| !crate::settings::spelled_by_pipe(property, &families));
+    for build in &mut machines.builds {
+        let settings = &mut build.settings;
+        settings.retain(|used| properties.iter().any(|p| p.name == used.name));
     }
 }
 
 /// Give a machine whose PROM QEMU reads from a file at each start, rather than
 /// from a flash store, a store that is that file.
-fn keep_prom(topology: &mut Topology) {
-    let stores = &mut topology.stores;
-    let image = topology
-        .firmware
-        .iter()
-        .find(|image| image.name == BOOT_PROM && image.required && image.property.is_none());
-    let Some(image) = image.filter(|_| !stores.iter().any(|s| s.initial == BOOT_PROM)) else {
+fn keep_prom(configuration: &mut Value) {
+    let list = |key: &str| configuration[key].as_array().cloned().unwrap_or_default();
+    let image = list("firmware").into_iter().find(|image| {
+        image["name"] == BOOT_PROM && image["required"] == true && image["property"].is_null()
+    });
+    let mut stores = list("stores");
+    let Some(image) = image.filter(|_| !stores.iter().any(|s| s["initial"] == BOOT_PROM)) else {
         return;
     };
-    stores.push(Store {
-        name: BOOT_PROM.into(),
-        size: image.size.unwrap_or_default(),
-        read_only: true,
-        initial: BOOT_PROM.into(),
-        min_nodes: None,
-        bind: Some(json!({ "kind": "bios" })),
-    });
+    stores.push(json!({
+        "name": BOOT_PROM,
+        "size": image["size"].as_u64().unwrap_or_default(),
+        "read-only": true,
+        "initial": BOOT_PROM,
+        "bind": { "kind": "bios" },
+    }));
+    configuration["stores"] = stores.into();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QEMU takes a list of cables for all there are, even an empty one.
+    #[test]
+    fn standard_cables_are_not_sent() {
+        let machines = crate::test_machines();
+        let listed = machines.builds.into_iter().filter(|build| build.listed);
+        for build in listed {
+            let asked = serde_json::to_value(CheckSgiMachine::of(&build.request())).unwrap();
+            assert!(
+                asked.get("modules").is_some() && asked.get("cables").is_none(),
+                "{asked}"
+            );
+            assert!(!machine_options(&build).contains("cables"), "{}", build.id);
+        }
+    }
 
     #[test]
     fn the_system_emulator_must_advertise_chd_as_a_blockdev_driver() {
@@ -682,25 +807,6 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_is_composed_from_schema_4_alone() {
-        let machines = crate::test_machines_v4();
-        let compose = |id| {
-            let data = launch_data(&crate::test_build(&machines, id)).unwrap();
-            assert_eq!(data.init_options, data.machine_options);
-            assert!(data.fixed_options.is_empty() && data.image_geometry.is_empty());
-            data.machine_options
-        };
-        assert_eq!(
-            compose("onyx2-rack.2-1"),
-            "onyx2,topology=onyx2-rack,nodes=2,population=2:1,processor=r10000-180mhz-1mb"
-        );
-        assert_eq!(
-            compose("o2.1"),
-            "o2,topology=o2,nodes=1,population=1,processor=r10000-195mhz-1mb"
-        );
-    }
-
-    #[test]
     fn a_setting_this_origami_cannot_give_is_refused_alone() {
         for (target, reason) in [
             (
@@ -719,7 +825,8 @@ mod tests {
                     "version": 3, "offerings": [], "setting-definitions": properties
                 }),
                 serde_json::json!({
-                    "schema": { "major": 4, "minor": 1 }, "machines": [], "properties": properties
+                    "schema": { "major": 5, "minor": 1 }, "machines": [], "configurations": [],
+                    "properties": properties
                 }),
             ] {
                 let machines = read(&reply).unwrap();
@@ -731,20 +838,24 @@ mod tests {
 
     #[test]
     fn a_setting_the_pipe_already_spells_out_is_left_out() {
-        let build = crate::test_build(&crate::test_machines(), "onyx2-rack.2-1");
-        let names: Vec<_> = build.settings.iter().map(|s| s.name.as_str()).collect();
-        assert!(names.contains(&"pixel-depth"), "{names:?}");
-        assert!(!names.contains(&"display"), "{names:?}");
+        let v3 = include_str!("../../../tests/fixtures/sgi-machines.json");
+        let v3 = read(&serde_json::from_str(v3).unwrap()).unwrap();
+        for machines in [crate::test_machines(), v3] {
+            let build = crate::test_build(&machines, "onyx2-rack.2-1");
+            let names: Vec<_> = build.settings.iter().map(|s| s.name.as_str()).collect();
+            assert!(names.contains(&"pixel-depth"), "{names:?}");
+            assert!(!names.contains(&"display"), "{names:?}");
+        }
     }
 
     #[test]
     fn a_reply_of_another_version_is_refused_by_name() {
         for reply in [
             serde_json::json!({ "version": 2 }),
-            serde_json::json!({ "schema": { "major": 5, "minor": 0 } }),
+            serde_json::json!({ "schema": { "major": 4, "minor": 0 } }),
         ] {
             let error = read(&reply).unwrap_err().to_string();
-            assert!(error.contains("schema 4"), "{error}");
+            assert!(error.contains("reads versions 3 and 5"), "{error}");
         }
     }
 
@@ -767,33 +878,36 @@ mod tests {
     #[test]
     fn a_version_3_qemu_is_read_over_qmp_and_asked_alone() {
         let root = tempfile::tempdir().unwrap();
-        let runtime = crate::test_support::fake_runtime(root.path());
+        let runtime = root.path();
+        let list = crate::test_list_v3().to_string();
+        crate::test_support::answering(&runtime.join("qemu-system-mips64"), &list);
         crate::test_support::script(&runtime.join("qemu-system-ia64"), "touch \"$0.asked\"");
         let machines = load(&runtime.join("qemu-system-mips64")).unwrap();
         assert!(!runtime.join("qemu-system-ia64.asked").exists());
-        // The list has the Magnum, whose program is not there to run it.
-        assert!(machines.topology("indigo-ip20").is_some());
-        assert!(machines.topology("magnum").is_none());
-        assert_eq!(machines.absent_programs, ["qemu-system-mips64el"]);
-        std::fs::write(runtime.join("qemu-system-mips64el"), "").unwrap();
+        assert_eq!(machines.machine("altix350").unwrap().target, "ia64");
+        // It lists the Altix whether or not the program that runs it is there.
+        std::fs::remove_file(runtime.join("qemu-system-ia64")).unwrap();
         let machines = load(&runtime.join("qemu-system-mips64")).unwrap();
-        assert_eq!(machines.topology("magnum").unwrap().target, "mips64el");
-        assert!(machines.absent_programs.is_empty());
+        assert!(machines.machine("altix350").is_none() && machines.machine("fuel").is_some());
+        let absent = &machines.absent_programs;
+        assert!(absent.contains(&"qemu-system-ia64".into()), "{absent:?}");
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_programs_beside_a_schema_4_qemu_add_their_machines() {
+    fn the_programs_beside_a_qemu_add_their_machines() {
         use crate::test_support::{answering, script};
         let root = tempfile::tempdir().unwrap();
         let program = |arch| root.path().join(format!("qemu-system-{arch}"));
         let reply = |machine: &str| {
             serde_json::json!({
-                "schema": { "major": 4, "minor": 0 },
+                "schema": { "major": 5, "minor": 0 },
                 "target": machine,
-                "machines": [{ "name": machine, "topologies": [{
-                    "name": machine, "populations": [[1]], "processors": []
-                }] }],
+                "machines": [{ "name": machine, "sizes": [{ "smp": 1, "nodes": 1 }], "processors": [
+                    { "id": "p", "default": true, "cpu-type": "P", "clock-hz": 1, "cache-mib": 1,
+                      "memory": { "accepted-mib": [64], "default-mib": 64 } }] }],
+                "configurations": [
+                    { "machine": machine, "population": [1], "processor": "p" }],
             })
             .to_string()
         };
@@ -806,24 +920,20 @@ mod tests {
             r#"{"version": 3, "offerings": [], "topologies": []}"#,
         );
         let machines = load(&program("mips64")).unwrap();
-        let found: Vec<_> = machines
-            .topologies
-            .iter()
-            .map(|t| (t.name.as_str(), t.target.as_str()))
-            .collect();
-        assert_eq!(found, [("octane", "octane"), ("prism", "prism")]);
+        let found: Vec<_> = machines.builds.iter().map(|b| b.id.to_string()).collect();
+        assert_eq!(found, ["octane.1", "prism.1"]);
         assert!(machines.absent_programs.is_empty());
 
         std::fs::remove_file(program("mips64el")).unwrap();
         let machines = load(&program("mips64")).unwrap();
-        let machine = "model = \"magnum\"\ntopology = \"magnum\"\nnodes = 1\n\
-                       cpus_per_node = 1\nmemory_per_node = \"64MiB\"\n";
-        let error = machines
-            .build(&toml::from_str(machine).unwrap())
-            .unwrap_err();
+        let magnum = origami_machine::Machine {
+            product: "magnum".into(),
+            ..Default::default()
+        };
+        let error = machines.build(&magnum).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "qemu has no topology 'magnum'. Some machines need qemu-system-mips64el, which this \
+            "qemu has no magnum. Some machines need qemu-system-mips64el, which this \
              qemu does not come with"
         );
     }

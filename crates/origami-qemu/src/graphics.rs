@@ -1,31 +1,21 @@
 //! The graphics QEMU is given: the `-M` properties a pipe needs and one
 //! `-device` for each pipe.
 
-use origami_machine::graphics::{self, record, Pipe, Property};
-use origami_machine::{Description, Result};
+use origami_machine::graphics::{self, Pipe, Property};
+use origami_machine::{Build, Result};
 
-/// The `-M` properties `topology` needs once it has a pipe.
-pub fn machine_properties<'a>(
-    machines: &'a Description,
-    topology: &str,
-    pipes: &[Pipe],
-) -> &'a [Property] {
-    if pipes.is_empty() {
-        return &[];
-    }
-    machines
-        .topologies
-        .iter()
-        .find(|t| t.name == topology)
-        .and_then(|t| t.graphics.as_ref())
+/// The `-M` properties `build` needs once it has a pipe.
+pub fn machine_properties<'a>(build: &'a Build, pipes: &[Pipe]) -> &'a [Property] {
+    let graphics = build.graphics.as_ref().filter(|_| !pipes.is_empty());
+    graphics
         .and_then(|g| g.machine_properties.as_ref())
         .map_or(&[], |m| m.properties.as_slice())
 }
 
 /// The graphics arguments for `pipes`: one `-device` each, or `-vga none`
-/// for a machine with no pipe whose topology would fit a default one.
-pub fn arguments(machines: &Description, topology: &str, pipes: &[Pipe]) -> Result<Vec<String>> {
-    let Some(graphics) = record(machines, topology) else {
+/// for a machine with no pipe that would get a default one.
+pub fn arguments(build: &Build, pipes: &[Pipe]) -> Result<Vec<String>> {
+    let Some(graphics) = &build.graphics else {
         return Ok(vec![]);
     };
     if pipes.is_empty() {
@@ -44,8 +34,8 @@ pub fn arguments(machines: &Description, topology: &str, pipes: &[Pipe]) -> Resu
             .and_then(|slot| slot.offer(&pipe.product).map(|(f, p)| (slot, f, p)))
             .ok_or_else(|| {
                 format!(
-                    "{topology} does not offer {} in {}",
-                    pipe.product, pipe.slot
+                    "{} does not offer {} in {}",
+                    build.product, pipe.product, pipe.slot
                 )
             })?;
         let mut device = family.device.clone();
@@ -69,16 +59,11 @@ pub fn arguments(machines: &Description, topology: &str, pipes: &[Pipe]) -> Resu
 /// `-global DEVICE.PROPERTY=on` for each kind of board in `pipes` that draws
 /// on the host GPU, when the machine asks for it. A failed GPU stops the
 /// machine and never falls back, so this changes where the pixels are made.
-pub fn host_gpu_arguments(
-    machines: &Description,
-    topology: &str,
-    pipes: &[Pipe],
-    on: bool,
-) -> Vec<String> {
+pub fn host_gpu_arguments(build: &Build, pipes: &[Pipe], on: bool) -> Vec<String> {
     if !on {
         return vec![];
     }
-    graphics::host_gpu_properties(machines, topology, pipes)
+    graphics::host_gpu_properties(build, pipes)
         .into_iter()
         .flat_map(|property| ["-global".into(), format!("{property}=on")])
         .collect()
@@ -87,89 +72,67 @@ pub fn host_gpu_arguments(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_machines;
+    use crate::{test_build, test_machines};
     use origami_machine::graphics::{select, Request};
 
     fn request<'a>(product: Option<&'a str>, slot: Option<&'a str>) -> Request<'a> {
         Request {
             product,
             slot,
-            settings: Default::default(),
-            pipes: None,
+            ..Default::default()
         }
     }
 
     #[test]
     fn each_pipe_is_a_device_and_no_pipe_may_turn_off_the_default_vga() {
         let machines = test_machines();
-        let select =
-            |topology: &str, nodes, r: Request<'_>| select(&machines, topology, nodes, &r).unwrap();
-        let args = |topology: &str, pipes: &[Pipe]| arguments(&machines, topology, pipes).unwrap();
-
-        let pipes = select("onyx2-deskside", 2, request(None, None));
+        let args = |id: &str, request| {
+            let build = test_build(&machines, id);
+            let pipes = select(&build, &request).unwrap();
+            arguments(&build, &pipes).unwrap()
+        };
         assert_eq!(
-            args("onyx2-deskside", &pipes),
+            args("onyx2-deskside.2-2", request(None, None)),
             [
                 "-device",
                 "sgi-kona,slot=io4,product=ir2,geometry=ge14-4,rm-type=rm7,rm-count=2,\
                  texture-mb=64,display=dg5-8,id=io4"
             ]
         );
-        let pipes = select("octane", 1, request(Some("none"), None));
-        assert_eq!(args("octane", &pipes), ["-vga", "none"]);
-        assert!(args("origin200", &[]).is_empty());
-        let pipes = select("origin200", 1, request(Some("rad4"), None));
+        let none = request(Some("none"), None);
+        assert_eq!(args("octane.1", none), ["-vga", "none"]);
+        assert!(args("origin200.1", request(None, None)).is_empty());
         assert_eq!(
-            args("origin200", &pipes),
+            args("origin200.1", request(Some("rad4"), None)),
             [
                 "-device",
                 "psitech-rad4,bus=pci,addr=5,product=rad4,id=pci-5"
             ]
         );
-        let pipes = select("origin2000-rack", 4, request(Some("si"), Some("io3")));
         assert_eq!(
-            args("origin2000-rack", &pipes),
+            args("origin2000-rack.2-2-2-2", request(Some("si"), Some("io3"))),
             ["-device", "sgi-mgras,slot=io3,product=si,id=io3"]
         );
     }
 
     #[test]
-    fn a_pipe_in_a_several_pipe_machine_is_named_for_the_display_options() {
+    fn several_pipes_are_named_for_the_display_and_share_one_gpu_global() {
         let machines = test_machines();
-        let request = Request {
+        let rack = test_build(&machines, "onyx3400.4-4-4-4");
+        let request4 = Request {
             pipes: Some(4),
             ..Default::default()
         };
-        let pipes = select(&machines, "onyx3400-ir", 4, &request).unwrap();
-        let args = arguments(&machines, "onyx3400-ir", &pipes).unwrap();
+        let pipes = select(&rack, &request4).unwrap();
+        let args = arguments(&rack, &pipes).unwrap();
         assert_eq!(args.len(), 8);
         assert!(args[7].starts_with("sgi-kona,slot=gbrick1-pipe1-pipe,product=ir3,"));
-    }
-
-    #[test]
-    fn host_gpu_is_a_global_for_each_board_kind_and_only_when_asked() {
-        let machines = test_machines();
-        let pipes = select(
-            &machines,
-            "onyx3400-ir",
-            4,
-            &Request {
-                pipes: Some(4),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let arguments =
-            |pipes: &[Pipe], on| host_gpu_arguments(&machines, "onyx3400-ir", pipes, on);
-        assert_eq!(arguments(&pipes, true), ["-global", "sgi-kona.x-gpu=on"]);
-        assert!(arguments(&pipes, false).is_empty());
-        assert!(arguments(&[], true).is_empty());
-        let mgras = select(&machines, "octane", 1, &request(None, None)).unwrap();
-        assert_eq!(
-            host_gpu_arguments(&machines, "octane", &mgras, true),
-            ["-global", "sgi-mgras.x-gpu=on"]
-        );
-        let rad4 = select(&machines, "origin200", 1, &request(Some("rad4"), None)).unwrap();
-        assert!(host_gpu_arguments(&machines, "origin200", &rad4, true).is_empty());
+        let gpu = |build: &Build, pipes: &[Pipe], on| host_gpu_arguments(build, pipes, on);
+        assert_eq!(gpu(&rack, &pipes, true), ["-global", "sgi-kona.x-gpu=on"]);
+        assert!(gpu(&rack, &pipes, false).is_empty());
+        assert!(gpu(&rack, &[], true).is_empty());
+        let origin = test_build(&machines, "origin200.1");
+        let rad4 = select(&origin, &request(Some("rad4"), None)).unwrap();
+        assert!(gpu(&origin, &rad4, true).is_empty());
     }
 }
