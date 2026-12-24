@@ -3744,6 +3744,14 @@ mod tests {
         for name in ["fuel-1", "octane-impact", "origin200-1"] {
             assert!(devices(name).is_empty(), "{name}");
         }
+        // Nor does a machine whose own modules have no USB.
+        let list = include_str!("../../../tests/fixtures/describe-mips64.json");
+        let mut list: serde_json::Value = serde_json::from_str(list).unwrap();
+        for build in list["configurations"].as_array_mut().unwrap() {
+            build["usb-input"] = false.into();
+        }
+        let machines = crate::describe::read(&list).unwrap();
+        assert!(!preset(&machines, "origin3200").unwrap().usb_input);
     }
 
     /// The test machine list as an older QEMU, which has no `idle-detect`, reports it.

@@ -484,6 +484,9 @@ struct Configuration {
     board_slots: Vec<BoardSlot>,
     #[serde(default)]
     scsi_buses: Vec<ScsiBus>,
+    /// Absent where these modules have USB if the machine can.
+    #[serde(default)]
+    usb_input: Option<bool>,
     #[serde(default)]
     networks: Vec<NetworkAdapter>,
     #[serde(default)]
@@ -837,7 +840,7 @@ impl Description {
             },
             selects_processor,
             memory: processor.memory.clone(),
-            usb_input: machine.usb_input,
+            usb_input: machine.usb_input && config.usb_input != Some(false),
             clock: machine.clock.clone(),
             cpus_per_node: config.population,
             modules: config.modules,
