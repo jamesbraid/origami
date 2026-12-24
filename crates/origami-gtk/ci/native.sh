@@ -9,7 +9,8 @@
 # SHOTS_ONLY=1 skips the lint, the unit tests and the pointer scenario: the
 # screenshots workflow wants the build and the named scenario alone.
 # SHARD=I/N runs every Nth session from the Ith (counting from 0), so N jobs split
-# the sessions; only shard 0 lints and unit-tests.
+# the sessions. BUILD_ONLY=1 stops before the sessions and leaves what they need in
+# SCRATCH/built.tar; with that file in SCRATCH, PREBUILT=1 runs them and builds nothing.
 set -eu
 S=$(mkdir -p "$1" && cd "$1" && pwd); shift
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -17,11 +18,12 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 SCEN=${*:-first-light settings layout upgrade popout sidebar diagnostics console headless hidpi forms remove shortcuts empty drops row-state cards captures-misc captures-alerts captures-saving captures-leftrunning restore stopped keys library-close install hinv versions stop-captured late-resize capture-refused}
 mkdir -p "$S/cache" "$S/work" "$S/out"
 CHECKS=1
-{ [ -n "${SHOTS_ONLY:-}" ] || { [ -n "${SHARD:-}" ] && [ "${SHARD%/*}" != 0 ]; }; } && CHECKS=
+[ -z "${SHOTS_ONLY:-}" ] || CHECKS=
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends $(grep -v '^#' "$HERE/packages.txt")
+build() {
 if ! command -v cargo >/dev/null 2>&1; then
   curl --fail --show-error --silent --proto '=https' --tlsv1.2 https://sh.rustup.rs -o "$S/rustup-init.sh"
   sh "$S/rustup-init.sh" -y --profile minimal --component clippy --default-toolchain stable
@@ -41,6 +43,12 @@ cargo build --locked --release -p origami-gtk --features test-tools --bin vptr
 cargo xtask runtime --platform linux-x86_64
 rm -rf "$S/rt" && mkdir -p "$S/rt"
 cp -rL "$S/target/runtime/linux-x86_64/tree/libexec" "$S/target/runtime/linux-x86_64/tree/share" "$S/rt/"
+}
+if [ -n "${PREBUILT:-}" ]; then tar -xf "$S/built.tar" -C "$S"; else build; fi
+if [ -n "${BUILD_ONLY:-}" ]; then
+  tar -cf "$S/built.tar" -C "$S" rt target/release/origami-gtk target/release/origami target/release/vptr
+  exit 0
+fi
 
 ALL="$SCEN hidpi-2x behaviour behaviour-2x hidpi-sway-1.25x sharp-sway-1.5x sharp-sway-1.25x hidpi-sway-2x pointer-sway"
 . "$HERE/shard.sh"
