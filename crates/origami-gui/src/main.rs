@@ -3,11 +3,15 @@
 
 mod core;
 mod keymap;
+mod lat;
 mod pointer;
 mod qemu;
 mod termkeys;
 mod textgrid;
 mod ui;
+#[cfg(windows)]
+mod winkeys;
+mod winpos;
 #[cfg(test)]
 mod zero_copy_tests;
 

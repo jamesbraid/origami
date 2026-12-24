@@ -53,6 +53,51 @@ impl RelAccum {
     }
 }
 
+/// Motion against the edge of the guest's screen. The guest's cursor stops
+/// there while the captured host pointer goes on, so counts that keep pushing
+/// outwards are the user leaving the machine, and the capture ends.
+#[derive(Default, Debug)]
+pub struct EdgePush {
+    out: f64,
+}
+
+/// Outward counts, at an edge, that free the pointer: a deliberate shove
+/// rather than a flick that happens to end at the border.
+const EDGE_RELEASE: f64 = 150.0;
+
+impl EdgePush {
+    /// Add a motion of (`dx`, `dy`) counts made with the guest's cursor at
+    /// (`x`, `y`) on a head of `w` by `h`. True once the pointer has been
+    /// pushed far enough against an edge.
+    pub fn push(&mut self, dx: f64, dy: f64, (x, y): (i32, i32), (w, h): (u32, u32)) -> bool {
+        let mut outward = 0.0;
+        if x <= 0 && dx < 0.0 {
+            outward -= dx;
+        }
+        if x >= w as i32 - 1 && dx > 0.0 {
+            outward += dx;
+        }
+        if y <= 0 && dy < 0.0 {
+            outward -= dy;
+        }
+        if y >= h as i32 - 1 && dy > 0.0 {
+            outward += dy;
+        }
+        // Motion along the edge more than into it is sliding, not leaving.
+        let lateral = dx.abs() + dy.abs() - outward;
+        if outward > 0.0 && lateral <= outward {
+            self.out += outward;
+        } else {
+            self.out = 0.0;
+        }
+        self.out >= EDGE_RELEASE
+    }
+
+    pub fn reset(&mut self) {
+        self.out = 0.0;
+    }
+}
+
 /// Whether `held` (the keys the guest believes are down) is the chord that
 /// frees a captured pointer: Ctrl and Option on a Mac, as UTM does, and Ctrl
 /// and Alt elsewhere. Slint swaps Command and Control on Apple platforms
@@ -220,6 +265,37 @@ mod tests {
         a.offer(at(9));
         assert_eq!(a.take_due(t0 + Duration::from_millis(100)), None);
         assert_eq!(a.take_due(t0 + Duration::from_millis(251)), Some(at(9)));
+    }
+
+    #[test]
+    fn a_push_against_the_edge_frees_the_pointer_and_a_flick_does_not() {
+        let mut e = EdgePush::default();
+        let size = (1280, 1024);
+        // Away from the edges nothing counts.
+        assert!(!e.push(-100.0, 0.0, (500, 500), size));
+        // Pushing left at the left edge adds up.
+        for _ in 0..9 {
+            assert!(!e.push(-15.0, 0.0, (0, 500), size));
+        }
+        assert!(e.push(-15.0, 0.0, (0, 500), size));
+        // Motion back into the picture starts over.
+        e.reset();
+        assert!(!e.push(-30.0, 0.0, (0, 500), size));
+        assert!(!e.push(10.0, 0.0, (0, 500), size));
+        assert!(!e.push(-30.0, 0.0, (0, 500), size));
+        // The right and bottom edges are the last pixel.
+        assert!(e.push(200.0, 0.0, (1279, 10), size));
+        e.reset();
+        assert!(e.push(0.0, 200.0, (10, 1023), size));
+        // Sliding along an edge, even with a drift outwards, is not leaving.
+        e.reset();
+        for _ in 0..100 {
+            assert!(!e.push(1.0, 8.0, (1279, 500), size));
+        }
+        e.reset();
+        for _ in 0..100 {
+            assert!(!e.push(0.0, 50.0, (0, 500), size));
+        }
     }
 
     #[test]

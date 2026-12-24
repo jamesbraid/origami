@@ -12,7 +12,7 @@ use crate::core::logs::{self, is_error_line, Follower, LogSelection};
 use crate::core::status::{self, Facts, Reason};
 use crate::core::terminal::{Colour, Terminal};
 use crate::core::{ConsoleKind, ConsoleLink, Key, Power};
-use crate::pointer::{AbsThrottle, PointerMode, RelAccum};
+use crate::pointer::{AbsThrottle, EdgePush, PointerMode, RelAccum};
 use crate::termkeys::{self, KeyAction, Mods};
 use crate::textgrid::{self, Cell, Painter};
 use origami_core::facade::{CoreError, OperationState, StopKind};
@@ -109,6 +109,9 @@ pub struct Extra {
     /// Keys the guest believes are down.
     pub held: HashSet<Key>,
     pub rel: RelAccum,
+    pub edge: EdgePush,
+    /// The hook took the Esc that is down (Alt+Esc), so it takes its release.
+    pub alt_esc_taken: bool,
     pub abs: AbsThrottle,
     pub abs_timer: slint::Timer,
     pub busy: String,
@@ -153,6 +156,8 @@ impl Extra {
             log_clears: [0; 2],
             held: HashSet::new(),
             rel: RelAccum::default(),
+            edge: EdgePush::default(),
+            alt_esc_taken: false,
             abs: AbsThrottle::default(),
             abs_timer: slint::Timer::default(),
             busy: String::new(),
