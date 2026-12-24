@@ -1,7 +1,7 @@
 name: Mac release
 
 # Starts a published release's macOS packages on our Apple silicon Mac: the signatures, the
-# app and command-line versions, and the signed QEMU. The release build does the same on Intel.
+# app and command-line versions, the signed QEMU, and an IRIX boot. GitHub does the same on Intel.
 on:
   workflow_dispatch:
     inputs:
@@ -17,11 +17,13 @@ jobs:
   start:
     if: github.server_url != 'https://github.com'
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
+      # The release's own tests: they use the commands that release has.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.release }}
       - name: Download and check against SHA256SUMS
         env:
           TAG: ${{ inputs.release }}
@@ -55,3 +57,8 @@ jobs:
             echo "$out"
             case $out in *unavailable*) exit 1 ;; esac
           done
+          echo "ORIGAMI_PRODUCT=$(echo "$root"/origami-cli-*)" >> "$GITHUB_ENV"
+      - name: Boot IRIX with the command-line package
+        run: |
+          export ORIGAMI_FUNCTIONAL_WORK="$RUNNER_TEMP/functional" ORIGAMI_FUNCTIONAL_DISKS="$RUNNER_TEMP/disks" ORIGAMI_FUNCTIONAL_OUT="$RUNNER_TEMP/functional-out"
+          cargo test --locked --test functional -- 'qemu::'

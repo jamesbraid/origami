@@ -42,7 +42,7 @@ runs:
     - uses: actions/download-artifact@v4
       if: inputs.release == ''
       with:
-        name: origami-${{ inputs.os == 'linux' && 'linux-x86_64' || inputs.os == 'macos' && 'macos-arm64' || 'windows-x86_64' }}
+        name: origami-${{ inputs.os == 'linux' && 'linux-x86_64' || inputs.os == 'macos' && 'macos-x86_64' || 'windows-x86_64' }}
         path: in/archive
     - name: Download the published asset and check it against SHA256SUMS
       if: inputs.release != ''
