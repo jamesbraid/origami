@@ -31,6 +31,7 @@ const POLL_STEP: Duration = Duration::from_millis(150);
 const DESKTOP_POLL: Duration = Duration::from_secs(1);
 const ECHO_TIMEOUT: Duration = Duration::from_secs(1);
 const LOGIN_RETRY: Duration = Duration::from_secs(10);
+const PROBE_CLEAR: usize = 8;
 const READ_CHUNK: usize = 64 * 1024;
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -1246,6 +1247,10 @@ fn wait_greeter(
     };
     loop {
         *waiting = "the greeter screen to stop changing";
+        // A late echo of an earlier probe must not pass for part of the empty field.
+        for _ in 0..PROBE_CLEAR {
+            press("backspace")?;
+        }
         let empty = wait_desktop_screen(driver, deadline, "xdm greeter")?.frame_hash;
         *waiting = "the greeter to show a typed key and take it back";
         press("x")?;
@@ -1331,7 +1336,7 @@ fn boot_desktop<S: InputSink>(
                         .map_err(GuestError::Protocol)?;
                 }
                 retry_at = Instant::now() + LOGIN_RETRY;
-                *waiting = "a window manager after typing the login";
+                *waiting = "a window manager after typing the login (origami screen shot shows the greeter's answer)";
             }
             ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
             if let Some(wm) = find_wm_process(&ps.stdout) {
@@ -2008,5 +2013,71 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("no shell or login prompt"), "{error}");
+    }
+
+    /// A greeter that echoes the first key late and loses the BackSpace after it.
+    struct LateEcho {
+        screen: MockDesktopScreen,
+        held: Mutex<(bool, Option<origami_engine::InputEvent>)>,
+    }
+
+    impl ScreenSource for LateEcho {
+        fn capture_frame(&self, head: u32) -> Result<crate::input::RgbFrame, String> {
+            self.screen.capture_frame(head)
+        }
+
+        fn send_input(&self, events: &[origami_engine::InputEvent]) -> Result<(), String> {
+            use origami_engine::{InputEvent, Key};
+            let mut held = self.held.lock().unwrap();
+            for &event in events {
+                let InputEvent::Key { key, down: true } = event else {
+                    continue;
+                };
+                if !held.0 && key != Key::Backspace {
+                    *held = (true, Some(event));
+                } else if let Some(late) = held.1.take() {
+                    self.screen.send_input(&[late])?;
+                } else {
+                    self.screen.send_input(&[event])?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_probe_echoed_late_is_not_left_in_the_login_field() {
+        let (broker, state) = setup_broker("shell", b"ORIGAMIsh> ");
+        let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
+        let screen = LateEcho {
+            screen: MockDesktopScreen {
+                state,
+                typed: Mutex::new(Vec::new()),
+                saw_enter: Mutex::new(0),
+                blank: Mutex::new(0),
+                field: Mutex::new(0),
+            },
+            held: Mutex::new((false, None)),
+        };
+        let executor = fast_executor();
+        boot_to_with_desktop(
+            &mut sess,
+            BootTarget::Desktop,
+            &LoginOpts::default(),
+            Some(DesktopDriver {
+                screen: &screen,
+                executor: &executor,
+                head: 0,
+                quiet_ms: 10,
+                poll_ms: 5,
+            }),
+            Duration::from_secs(8),
+        )
+        .unwrap();
+        use origami_engine::Key;
+        assert_eq!(
+            *screen.screen.typed.lock().unwrap(),
+            vec![Key::R, Key::O, Key::O, Key::T, Key::Enter, Key::Enter]
+        );
     }
 }

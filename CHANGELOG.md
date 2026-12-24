@@ -62,6 +62,8 @@ Fixes:
   when there is none or it cannot tell.
 - Origin 200 with a RAD4 board: `guest boot --to desktop` logs in. It timed
   out although the login screen was up.
+- `guest boot --to desktop` no longer types a stray "x" before the user name
+  when the login screen is slow to take keys.
 
 These come with QEMU sgi-origami 11.1.90-18.
 
