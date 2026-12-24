@@ -1023,7 +1023,7 @@ pub fn arguments(
     offering: &Offering,
     display: Display,
 ) -> Result<Vec<String>> {
-    arguments_with(machines, dir, file, offering, display, None)
+    arguments_with(machines, dir, file, offering, display, None, None)
 }
 
 /// [`arguments`], with the machine's network behind the share switch when
@@ -1035,6 +1035,7 @@ pub fn arguments_with(
     offering: &Offering,
     display: Display,
     shares: Option<&origami_machine::shares::Ports>,
+    icount: Option<Icount>,
 ) -> Result<Vec<String>> {
     launch_arguments(
         machines,
@@ -1049,7 +1050,7 @@ pub fn arguments_with(
         false,
         None,
         None,
-        None,
+        icount,
         VendorSpecificProp::ScsiHd,
     )
 }
@@ -1068,7 +1069,7 @@ fn launch_arguments(
     ipv4_only: bool,
     display_path: Option<&Path>,
     rtc_override: Option<&str>,
-    icount_override: Option<u32>,
+    icount_override: Option<Icount>,
     vendor_specific_prop: VendorSpecificProp,
 ) -> Result<Vec<String>> {
     let data = offering_data(offering)?;
@@ -1086,8 +1087,20 @@ fn launch_arguments(
             .join(":");
         machine.push_str(&format!(",population={population}"));
     }
-    origami_machine::settings::validate(machines, offering, &file.machine.inputs)?;
-    let inputs = crate::settings::render(machines, offering, &file.machine.inputs)?;
+    let count_off = icount_override == Some(Icount::Off);
+    let clock = offering.clock.as_ref();
+    if count_off && clock.is_some_and(|c| c.icount_off == Some(false)) {
+        return Err(format!("{} cannot run without instruction counting", offering.id).into());
+    }
+    // A run without counting turns on what the catalogue pairs with it,
+    // unless the machine says otherwise.
+    let off_setting = clock.and_then(|c| c.icount_off_setting.as_deref());
+    let mut set = file.machine.inputs.clone();
+    if let Some(name) = off_setting.filter(|_| count_off) {
+        set.entry(name.into()).or_insert_with(|| "on".into());
+    }
+    origami_machine::settings::validate(machines, offering, &set)?;
+    let inputs = crate::settings::render(machines, offering, &set)?;
     machine.push_str(&inputs.machine);
     let cpu = format!("{}{}", data.cpu, inputs.cpu);
     if let Some(identity) = &file.identity {
@@ -1154,22 +1167,26 @@ fn launch_arguments(
         .parse()?;
     // A machine that starts with instruction counting runs on virtual time:
     // counting needs one TCG thread, and the guest's clock follows the count.
-    let counted_clock = icount_override
-        .map(|shift| {
-            let default_rtc = offering
-                .clock
-                .as_ref()
-                .and_then(|clock| clock.default_rtc.as_deref())
-                .unwrap_or("vm");
-            (shift, default_rtc)
-        })
-        .or_else(|| {
-            offering.clock.as_ref().and_then(|clock| {
-                clock
-                    .default_icount_shift
-                    .map(|shift| (shift, clock.default_rtc.as_deref().unwrap_or("vm")))
-            })
-        });
+    let shift = match icount_override {
+        Some(Icount::Shift(shift)) => Some(shift),
+        Some(Icount::Off) => None,
+        None => clock.and_then(|clock| clock.default_icount_shift),
+    };
+    let counted_clock = shift.map(|shift| {
+        let default_rtc = clock.and_then(|clock| clock.default_rtc.as_deref());
+        (shift, default_rtc.unwrap_or("vm"))
+    });
+    if let Some(name) = off_setting.filter(|_| counted_clock.is_some()) {
+        if set
+            .get(name)
+            .is_some_and(|value| matches!(value.as_str(), "on" | "true" | "yes"))
+        {
+            return Err(format!(
+                "{name} is on, which needs instruction counting off: run with --icount off"
+            )
+            .into());
+        }
+    }
     if counted_clock.is_none()
         && idle_park_by_default(offering)
         && file.engine.idle_detect_default()
@@ -1205,11 +1222,7 @@ fn launch_arguments(
         .map(|spec| spec.qemu_rtc_arg());
     if let Some((shift, default_rtc)) = counted_clock {
         // Unpaced, guest time runs away from the host's.
-        let pace = if offering
-            .clock
-            .as_ref()
-            .is_some_and(|c| c.default_icount_sleep)
-        {
+        let pace = if clock.is_some_and(|c| c.default_icount_sleep) {
             "on"
         } else {
             "off"
@@ -1513,6 +1526,34 @@ fn add_drive(
     Ok(())
 }
 
+/// A run's `--icount`: a TCG shift, or no instruction counting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icount {
+    Off,
+    Shift(u32),
+}
+
+impl std::str::FromStr for Icount {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.parse() {
+            _ if value == "off" => Ok(Self::Off),
+            Ok(shift @ 0..=10) => Ok(Self::Shift(shift)),
+            _ => Err("expected a shift from 0 to 10, or off"),
+        }
+    }
+}
+
+impl std::fmt::Display for Icount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("off"),
+            Self::Shift(shift) => shift.fmt(f),
+        }
+    }
+}
+
 /// Who started a runner, and how.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
@@ -1526,8 +1567,8 @@ pub struct Start {
     pub prom_only: bool,
     /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
     pub rtc: Option<String>,
-    /// Optional `--icount` TCG shift override (`0..=10`).
-    pub icount: Option<u32>,
+    /// Optional `--icount` override.
+    pub icount: Option<Icount>,
     /// Optional path to write classic libpcap packet captures.
     pub pcap_file: Option<PathBuf>,
     /// Optional GDB stub TCP port (`0` selects an ephemeral loopback port).
@@ -1690,8 +1731,8 @@ fn start_background_inner(
     if let Some(rtc) = &start.rtc {
         child.arg("--rtc").arg(rtc);
     }
-    if let Some(shift) = start.icount {
-        child.arg("--icount").arg(shift.to_string());
+    if let Some(icount) = start.icount {
+        child.arg("--icount").arg(icount.to_string());
     }
     if let Some(pcap) = &start.pcap_file {
         child.arg("--pcap").arg(pcap);
@@ -1986,8 +2027,8 @@ pub struct LaunchOptions {
     pub prom_only: bool,
     /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
     pub rtc: Option<String>,
-    /// Optional `--icount` TCG shift override (`0..=10`).
-    pub icount: Option<u32>,
+    /// Optional `--icount` override.
+    pub icount: Option<Icount>,
     /// Optional path to write classic libpcap packet captures.
     pub pcap_file: Option<PathBuf>,
     /// Optional GDB stub TCP port (`0` selects an ephemeral loopback port).
@@ -3586,6 +3627,54 @@ mod tests {
     }
 
     #[test]
+    fn counting_off_turns_on_the_catalogues_setting_and_counting_on_refuses_it() {
+        let machines = test_machines();
+        let offer = preset(&machines, "o2").unwrap().clone();
+        let launch = |offer: &Offering, file: &MachineFile, icount| {
+            launch_arguments(
+                &machines,
+                Path::new("/machine"),
+                Path::new("/machine"),
+                file,
+                offer,
+                Display::None,
+                None,
+                DriveCache::default(),
+                false,
+                false,
+                None,
+                None,
+                icount,
+                VendorSpecificProp::ScsiHd,
+            )
+            .map_err(|error| error.to_string())
+        };
+        let mut file = machine(&offer);
+        file.machine.inputs = origami_machine::profiles::preset_inputs("o2", Default::default());
+        let args = launch(&offer, &file, Some(Icount::Off)).unwrap();
+        assert!(!args.iter().any(|a| a == "-icount" || a == "-rtc"));
+        assert!(args.iter().any(|a| a == "tcg"), "{args:?}");
+        assert!(args.iter().any(|a| a.contains(",timer-cpu-time=on")));
+        // The user's own value stands.
+        file.machine
+            .inputs
+            .insert("timer-cpu-time".into(), "off".into());
+        let args = launch(&offer, &file, Some(Icount::Off)).unwrap();
+        assert!(args.iter().any(|a| a.contains(",timer-cpu-time=off")));
+        file.machine
+            .inputs
+            .insert("timer-cpu-time".into(), "on".into());
+        for icount in [None, Some(Icount::Shift(3))] {
+            let error = launch(&offer, &file, icount).unwrap_err();
+            assert!(error.contains("--icount off"), "{error}");
+        }
+        let mut counts = offer.clone();
+        counts.clock.as_mut().unwrap().icount_off = Some(false);
+        let error = launch(&counts, &file, Some(Icount::Off)).unwrap_err();
+        assert!(error.contains("cannot run without"), "{error}");
+    }
+
+    #[test]
     fn a_pipe_adds_the_machine_properties_it_needs() {
         let machines = test_machines();
         let offer = preset(&machines, "origin2000-8").unwrap();
@@ -4304,7 +4393,7 @@ mod tests {
             false,
             None,
             Some("host"),
-            Some(3),
+            Some(Icount::Shift(3)),
             VendorSpecificProp::ScsiHdInquiry,
         )
         .unwrap();
@@ -5058,7 +5147,7 @@ mod tests {
         let file = machine(offer);
         let dir = Path::new("/machine");
         let args = |ports: Option<&origami_machine::shares::Ports>| {
-            arguments_with(&machines, dir, &file, offer, Display::None, ports).unwrap()
+            arguments_with(&machines, dir, &file, offer, Display::None, ports, None).unwrap()
         };
         let plain = args(None);
         let ports = origami_machine::shares::Ports {

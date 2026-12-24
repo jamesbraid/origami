@@ -1006,6 +1006,9 @@ pub struct InfoArgs {
     pub qemu: Option<PathBuf>,
     #[command(flatten)]
     pub display: DisplayArgs,
+    /// With --command, count instructions with shift SHIFT (0..=10), or `off` to not count
+    #[arg(long, requires = "command", value_name = "SHIFT|off")]
+    pub icount: Option<origami_qemu::runtime::Icount>,
     /// Extra engine argument (repeatable; unsupported and not validated)
     #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub engine_args: Vec<String>,
@@ -1245,9 +1248,9 @@ pub struct RunArgs {
     /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
     #[arg(long, value_name = "ISO8601|host|vm")]
     pub rtc: Option<String>,
-    /// Enable TCG instruction counting with shift SHIFT (0..=10)
-    #[arg(long, value_name = "SHIFT", value_parser = clap::value_parser!(u32).range(0..=10))]
-    pub icount: Option<u32>,
+    /// Count instructions with shift SHIFT (0..=10), or `off` to not count
+    #[arg(long, value_name = "SHIFT|off")]
+    pub icount: Option<origami_qemu::runtime::Icount>,
     /// Engine to run the machine with
     #[arg(long, value_enum)]
     pub engine: Option<EngineChoice>,
@@ -1314,9 +1317,9 @@ pub struct ServeArgs {
     /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
     #[arg(long, value_name = "ISO8601|host|vm")]
     pub rtc: Option<String>,
-    /// Enable TCG instruction counting with shift SHIFT (0..=10)
-    #[arg(long, value_name = "SHIFT", value_parser = clap::value_parser!(u32).range(0..=10))]
-    pub icount: Option<u32>,
+    /// Count instructions with shift SHIFT (0..=10), or `off` to not count
+    #[arg(long, value_name = "SHIFT|off")]
+    pub icount: Option<origami_qemu::runtime::Icount>,
     /// Write classic libpcap packet captures of forwarded network frames
     #[arg(long, value_name = "FILE")]
     pub pcap: Option<PathBuf>,

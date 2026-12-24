@@ -241,6 +241,7 @@ impl Engine for QemuEngine {
             offering,
             display,
             w.shares.as_ref(),
+            None,
         )?;
         args.splice(0..0, self.rt.data_arguments());
         // A plan touches no program, so it cannot ask QEMU for a backend.

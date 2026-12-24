@@ -311,6 +311,8 @@ clock). With a QEMU whose catalogue asks for it, the count is paced to the host
 clock (`align=on,sleep=on`), so IRIX keeps the right time; an older QEMU runs it
 unpaced and the guest clock runs fast. The O2 takes one to two minutes to reach
 the IRIX login.
+`run --icount off` does not count and turns on `timer-cpu-time`, unless you set it;
+`info --command` takes `--icount` too.
 
 A new O2's PROM talks on the graphics head, not the serial line, and
 `origami config nvram` does not know the O2's NVRAM yet. Run with `--display vnc` or

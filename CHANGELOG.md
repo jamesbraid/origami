@@ -14,6 +14,9 @@ New:
   the date once as root and it stays right.
 - Debugging: `origami debug gdb` works on a running machine started without
   `--gdb`, so a hang can be debugged without a restart.
+- `run --icount off` runs a machine without instruction counting. On an O2 it
+  also turns on `timer-cpu-time`, which could not be used before.
+  `info --command` takes `--icount` too.
 
 Fixes:
 - `guest interact` scenarios and the MCP console no longer skip the output

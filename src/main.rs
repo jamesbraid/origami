@@ -945,6 +945,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     offer,
                     display,
                     ports.as_ref(),
+                    args.icount,
                 )?;
                 arguments.splice(0..0, rt.data_arguments());
                 runtime::append_extra_args(&mut arguments, file, &args.engine_args)?;

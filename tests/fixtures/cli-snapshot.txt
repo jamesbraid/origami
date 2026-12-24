@@ -206,6 +206,9 @@ Options:
       --display-gpu <UUID>
           With --display shm: the Vulkan deviceUUID (32 hex digits) of the viewer's adapter, so QEMU exports scanout memory the viewer imports without a copy
 
+      --icount <SHIFT|off>
+          With --command, count instructions with shift SHIFT (0..=10), or `off` to not count
+
       --engine-arg <ARG>
           Extra engine argument (repeatable; unsupported and not validated)
 
@@ -238,8 +241,8 @@ Options:
       --rtc <ISO8601|host|vm>
           Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
 
-      --icount <SHIFT>
-          Enable TCG instruction counting with shift SHIFT (0..=10)
+      --icount <SHIFT|off>
+          Count instructions with shift SHIFT (0..=10), or `off` to not count
 
       --engine <ENGINE>
           Engine to run the machine with
@@ -352,8 +355,8 @@ Options:
       --rtc <ISO8601|host|vm>
           Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
 
-      --icount <SHIFT>
-          Enable TCG instruction counting with shift SHIFT (0..=10)
+      --icount <SHIFT|off>
+          Count instructions with shift SHIFT (0..=10), or `off` to not count
 
       --pcap <FILE>
           Write classic libpcap packet captures of forwarded network frames
