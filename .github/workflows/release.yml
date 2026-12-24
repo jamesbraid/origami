@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# The mirror can push a tag twice; the later run replaces the earlier.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   producer-pin:
     if: github.server_url == 'https://github.com'
