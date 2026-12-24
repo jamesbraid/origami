@@ -966,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn scrollback_is_capped_and_history_rows_read_oldest_first() {
+    fn history_rows_read_oldest_first_and_the_last_5000_are_kept() {
         let mut s = State::new(5, 20);
         for i in 0..30 {
             s.feed(format!("line {i}\r\n").as_bytes());
@@ -978,10 +978,8 @@ mod tests {
         for i in 0..20_000 {
             s.feed(format!("{i}\r\n").as_bytes());
         }
-        // Ghostty trims history a page at a time, so it keeps a little more.
         let kept = s.term.history();
-        let cap = origami_terminal::SCROLLBACK;
-        assert!((cap..=cap + 2048).contains(&kept), "kept {kept}");
+        assert!(kept >= origami_terminal::SCROLLBACK, "kept {kept}");
     }
 
     #[test]

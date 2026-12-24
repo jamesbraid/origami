@@ -83,15 +83,6 @@ fn msbuild_platform(platform: &str) -> &'static str {
     }
 }
 
-/// The CPU name Rust, and so the ghostty-vt cache directory, uses.
-fn rust_arch(platform: &str) -> &'static str {
-    if platform.ends_with("arm64") {
-        "aarch64"
-    } else {
-        "x86_64"
-    }
-}
-
 fn pack_app(product: &Product, stage: &Path) -> Result<()> {
     fs::create_dir_all(product.out)?;
     let file = product.out.join(format!(
@@ -429,15 +420,6 @@ fn windows_prebuild(out: &Path, target: Option<&str>, platform: &str) -> Result<
         (
             presenter_dir.join("origami_present.dll"),
             "native-out/origami_present.dll",
-        ),
-        // The terminal engine's DLL, which ghostty-vt-sys's build script
-        // fetched beside the build output; origami_ffi.dll imports it.
-        (
-            target_dir().join(format!(
-                "ghostty-vt/1.0.1-windows-{}/ghostty-vt.dll",
-                rust_arch(platform)
-            )),
-            "native-out/ghostty-vt.dll",
         ),
     ] {
         archive::copy_file(&from, &out.join(to))?;

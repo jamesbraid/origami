@@ -904,6 +904,8 @@ fn ndk_cargo(llvm: &Path, args: &[&str]) -> Command {
     let clang = bin.join(format!("{TRIPLE}{MIN_API}-clang"));
     let mut command = cargo(args);
     command
+        // Else the terminal library's Zig build takes the newest NDK under ANDROID_HOME.
+        .env("ANDROID_NDK_HOME", llvm.ancestors().nth(4).unwrap())
         .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &clang)
         .env("CC_aarch64_linux_android", &clang)
         .env(

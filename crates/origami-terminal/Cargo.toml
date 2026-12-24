@@ -9,8 +9,8 @@ license = "BSD-3-Clause"
 [features]
 default = ["ghostty"]
 # libghostty-vt, the default engine; off leaves vt100 only, for debugging.
-ghostty = ["dep:ghostty-vt-sys"]
+ghostty = ["dep:libghostty-vt"]
 
 [dependencies]
 vt100 = "0.18"
-ghostty-vt-sys = { path = "../ghostty-vt-sys", optional = true }
+libghostty-vt = { version = "0.2.2", optional = true }

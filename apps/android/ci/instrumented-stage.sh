@@ -15,6 +15,8 @@ mkdir -p "$stage"
 stage=$(CDPATH= cd -- "$stage" && pwd)
 cd "$repo"
 
+# Else the terminal library's Zig build takes the newest NDK under ANDROID_HOME.
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk
 # The tests need the fake engine (machines "fake.1"), not QEMU.
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$llvm/${triple}30-clang
 export CC_x86_64_linux_android=$llvm/${triple}30-clang

@@ -235,7 +235,7 @@ Keep running leaves them going without it.
 A machine shows its screen or its serial console, and the Console
 button (Ctrl+Shift+O, Alt+Cmd+C on macOS) switches between them. It is a real
 terminal, so IRIX's tools see colours, function keys and wide characters, and
-it keeps 5000 lines of history. Each run starts with a clean console. On
+it keeps at least 5000 lines of history. Each run starts with a clean console. On
 Linux, select with the mouse and copy with Ctrl+Shift+C, paste with
 Ctrl+Shift+V or Shift+Insert, and scroll back with the mouse wheel or
 Shift+Page Up. Each machine keeps its own choice and its own terminal, with its

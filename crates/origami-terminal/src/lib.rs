@@ -559,6 +559,21 @@ mod tests {
 
     #[cfg(feature = "ghostty")]
     #[test]
+    fn ghostty_keeps_the_history_at_every_width_and_drops_the_rest() {
+        for cols in [20, 80, 216, 512] {
+            let mut t = Terminal::with_engine(EngineKind::Ghostty, 24, cols);
+            let line = "x".repeat(usize::from(cols) - 1) + "\r\n";
+            for _ in 0..100_000 {
+                t.feed(line.as_bytes());
+            }
+            let kept = t.history();
+            assert!(kept >= SCROLLBACK, "{cols} columns kept {kept}");
+            assert!(cols < 512 || kept < 4 * SCROLLBACK, "kept {kept}");
+        }
+    }
+
+    #[cfg(feature = "ghostty")]
+    #[test]
     fn a_ghostty_terminal_can_move_between_threads() {
         let mut t = Terminal::with_engine(EngineKind::Ghostty, 5, 20);
         t.feed(b"hi");

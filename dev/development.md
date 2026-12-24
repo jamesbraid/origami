@@ -35,7 +35,8 @@ pins their published releases in `runtime.lock` (a QEMU release from
 and an Instigator release from
 [instigator](https://github.com/jamesbraid/instigator/releases)), and a
 small task runner, `xtask`, downloads, verifies and lays them out. Install a
-Rust toolchain (1.95 or newer) and nothing else.
+Rust toolchain (1.95 or newer) and nothing else. The apps' console also
+needs [Zig](#the-consoles-terminal-library).
 
 ```sh
 cargo xtask runtime   # download and verify the pinned releases; print the tree
@@ -74,6 +75,24 @@ qemu-img,qemu-sgi-machine-init}` (plus DLLs on Windows), `share/qemu/keymaps/`
 them to the paths above. It ships no firmware and no shared libraries: the
 host provides its display, audio and system libraries, as the QEMU
 repository's packaging notes describe.
+
+### The console's terminal library
+
+The apps' serial console runs on Ghostty's terminal library through the
+[`libghostty-vt`](https://crates.io/crates/libghostty-vt) crate, whose build
+script clones Ghostty at the commit the crate pins and compiles it. Building
+`origami-terminal`, or anything that depends on it (`origami-ffi`,
+`origami-gtk`, `origami-gui`), needs `git` and Zig 0.15 (0.15.2 or a later
+patch) on `PATH`, and the network on the first build. `.cargo/config.toml`
+keeps the library optimised in debug builds.
+
+- Linux and Windows: the 0.15.2 archive from
+  [ziglang.org](https://ziglang.org/download/).
+- macOS: that archive cannot link against the SDK of Xcode 26.4 or newer.
+  Use an older Xcode (`DEVELOPER_DIR`), or on Apple silicon
+  `brew install zig@0.15`, which is patched for it.
+- Android: the build also needs `ANDROID_NDK_HOME` naming the pinned NDK.
+  `cargo xtask` sets it.
 
 ### iris
 
@@ -168,7 +187,7 @@ It targets API 37 and runs on API 30 or later. Release packages are
 instrumented tests.
 
 Build on x86-64 Linux with JDK 17 or later, a Rust toolchain with the
-`aarch64-linux-android` target, and an Android SDK that `ANDROID_HOME` (or
+`aarch64-linux-android` target, [Zig](#the-consoles-terminal-library), and an Android SDK that `ANDROID_HOME` (or
 `ANDROID_SDK_ROOT`) names, holding Platform 37.0, Build Tools 37.0.0 and NDK
 r28c (28.2.13676358). `cargo xtask setup android` installs those, and the Rust
 toolchain pinned in `apps/android/ci/rust-version` with that target, fetching the
