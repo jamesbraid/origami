@@ -35,7 +35,10 @@ fi
 cargo build --release -p origami-ffi $cargo_features --lib ${target:+--target=$target}
 dylib=$CARGO_TARGET_DIR/${target:+$target/}release/liborigami_ffi.dylib
 gen=$out/gen; rm -rf $gen; mkdir -p $gen
-cargo run --release -q -p origami-ffi $cargo_features --bin uniffi-bindgen -- \
+bindgen=(--release $cargo_features)
+# It only reads the library. A cross build has to compile it for the host, so make it small and unoptimised.
+[[ -n $target ]] && bindgen=(--no-default-features --features fake)
+cargo run -q -p origami-ffi $bindgen --bin uniffi-bindgen -- \
     generate --library $dylib --language swift --out-dir $gen
 
 app=${APP_OUT:-$out/Origami.app}
