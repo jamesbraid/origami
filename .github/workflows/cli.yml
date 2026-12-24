@@ -61,11 +61,12 @@ jobs:
   windows-check:
     if: github.server_url != 'https://github.com'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install the cross compiler and Rust
         run: |
           apt-get update
@@ -82,3 +83,5 @@ jobs:
       # needs the MSVC toolchain.
       - name: Check the iris engine and display producer for Windows
         run: cargo check --locked --all-targets --target x86_64-pc-windows-gnu -p origami-iris -p origami-display-producer
+      - name: Check the GUI for Windows
+        run: cargo check --locked -p origami-gui --target x86_64-pc-windows-gnu
