@@ -196,6 +196,10 @@ fn with_overlay() -> (Fixture, PathBuf, PathBuf) {
     f.edit(|file| {
         let mut drive = f.disk(image.to_str().unwrap());
         drive.overlay = true;
+        drive.vendor = Some("SGI".into());
+        drive.product = Some("ST39103LC".into());
+        drive.serial = Some("LS123".into());
+        drive.vendor_specific = Some("SGI-1".into());
         file.drive.push(drive);
     });
     let slot = origami_machine::sha256_hex(b"0:1");
@@ -225,10 +229,12 @@ fn a_folded_disk_goes_to_the_other_engine_with_the_guests_writes() {
     assert!(message.contains("`origami drive fold system`"), "{message}");
     assert_eq!(f.other_option().drives_to_fold(), ["system"]);
 
+    let mut wanted = read_machine(&f.dir).unwrap().drive.remove(0);
+    wanted.image = "drives/system-folded.raw".into();
+    wanted.overlay = false;
     fold(&f).unwrap();
     let drive = read_machine(&f.dir).unwrap().drive.remove(0);
-    assert_eq!(drive.image, "drives/system-folded.raw");
-    assert!(!drive.overlay);
+    assert_eq!(drive, wanted);
     let both = [[b'B'; 1 << 16], [b'N'; 1 << 16]].concat();
     assert!(fs::read(f.dir.join(&drive.image)).unwrap() == both);
     assert!(fs::read(image).unwrap() == [b'B'; 2 << 16]);

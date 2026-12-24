@@ -39,6 +39,10 @@ type = "disk"
 bus = 0
 target = 1
 image = "drives/system.chd"
+vendor = "SGI"
+product = "ST39103LC"
+serial = "LS123"
+vendor_specific = "SGI-1"
 overlay = true
 
 [[drive]]

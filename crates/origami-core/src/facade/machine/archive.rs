@@ -442,6 +442,21 @@ mod tests {
         fs::write(source.join("state/run.json"), b"stale run record").unwrap();
         fs::write(source.join("state/runner.pid"), b"1").unwrap();
         fs::write(source.join("state/start-cancelled"), b"").unwrap();
+        let mut file = origami_machine::read_machine(source).unwrap();
+        file.drive.push(origami_machine::Drive {
+            name: "data".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 2,
+            image: "drives/disk".into(),
+            read_only: false,
+            overlay: false,
+            vendor: Some("SGI".into()),
+            product: Some("ST39103LC".into()),
+            serial: Some("LS123".into()),
+            vendor_specific: Some("SGI-1".into()),
+        });
+        origami_machine::write_machine(source, &file).unwrap();
 
         let snapshot = staged.join("Indy");
         let export = machine.export_snapshot(&snapshot).unwrap();
@@ -450,7 +465,8 @@ mod tests {
             fs::read(snapshot.join("drives/disk")).unwrap(),
             b"guest data"
         );
-        assert!(snapshot.join("machine.toml").is_file());
+        let copy = origami_machine::read_machine(&snapshot).unwrap();
+        assert_eq!(copy.drive, file.drive);
         assert!(!snapshot.join("state/run.json").exists());
         assert!(!snapshot.join("state/runner.pid").exists());
         assert!(!snapshot.join("state/start-cancelled").exists());
