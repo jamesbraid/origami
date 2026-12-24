@@ -154,6 +154,31 @@ impl Prefs {
         self.toasts.add_toast(toast);
     }
 
+    /// The title of the page that is shown.
+    pub fn visible_page(&self) -> Option<String> {
+        let shown = self.stack.visible_child()?;
+        Some(
+            shown
+                .downcast::<adw::PreferencesPage>()
+                .ok()?
+                .title()
+                .into(),
+        )
+    }
+
+    /// Show the page with this title, if the dialog has one.
+    pub fn show_titled(&self, title: &str) {
+        let page = self
+            .pages
+            .borrow()
+            .iter()
+            .find(|(_, p)| p.title() == title)
+            .map(|(_, p)| p.clone());
+        if let Some(page) = page {
+            self.set_visible_page(&page);
+        }
+    }
+
     pub fn set_visible_page(&self, page: &adw::PreferencesPage) {
         let row = self
             .pages

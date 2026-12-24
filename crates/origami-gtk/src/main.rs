@@ -29,6 +29,7 @@ mod install;
 mod keys;
 mod library;
 mod machine;
+mod modules;
 mod pointer_lock;
 mod prefs;
 mod prefs_dialog;

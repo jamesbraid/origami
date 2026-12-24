@@ -58,6 +58,8 @@ Xvfb, wtype under cage, a virtual pointer under sway):
   on screen: mouse selection, copy, paste, scrollback and one window per machine;
   then the machine showing the same terminal across switches to another machine, the toggle and the panel.
 - `settings`: edits through the core on a stopped machine, refused while it runs.
+- `modules`: bricks added, moved and taken out in Settings. It needs a QEMU that lists modules, so
+  `ci/native.sh` does not run it with the pinned one.
 - `forms`, `remove`, `shortcuts`, `empty`, `drops`: New machine and Settings as the redesign lays
   them out, removing a machine to a test trash, the Keyboard shortcuts window, the empty states and
   what a dropped file does.

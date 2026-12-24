@@ -17,7 +17,7 @@ use gtk::glib;
 use origami_core::facade::NetworkSetting;
 use origami_core::facade::{empty_state, engine_name, AlertKind, EmptyKind, UiString};
 use origami_core::facade::{CreateRequest, DiskChoice, IdentityField, OperationState, SystemDisk};
-use origami_core::{Change, EngineOption, Line, NetworkMode};
+use origami_core::{Change, EngineOption, Line, ModuleChange, ModuleSettings, NetworkMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -58,6 +58,8 @@ struct Loaded {
     shares: Vec<origami_core::facade::ShareSetting>,
     /// Each drive's title and caption, as the core words them.
     rows: Vec<origami_core::facade::DriveRow>,
+    /// None where they cannot be changed.
+    modules: Option<ModuleSettings>,
     /// Where the PROM prints its startup messages.
     boot: Option<origami_core::facade::BootConsole>,
 }
@@ -77,13 +79,14 @@ fn load(machine: &origami_core::facade::Machine, dir: &std::path::Path) -> Resul
         network: settings.network,
         shares: settings.shares,
         rows: machine.drive_rows().map_err(|e| e.to_string())?,
+        modules: machine.modules().map_err(|e| e.to_string())?,
         boot: machine.boot_console().ok(),
         file,
     })
 }
 
 pub fn present_machine(app: &Rc<App>, parent: &adw::ApplicationWindow, m: &Rc<MachineUi>) {
-    present_with(app, parent, m, vec![]);
+    present_with(app, parent, m, vec![], None);
 }
 
 /// Open the settings with `notes`, advice an edit just returned, shown at the top.
@@ -92,6 +95,7 @@ fn present_with(
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     notes: Vec<Line>,
+    page: Option<String>,
 ) {
     let (app, parent, m) = (app.clone(), parent.clone(), m.clone());
     glib::spawn_future_local(async move {
@@ -109,7 +113,10 @@ fn present_with(
         .await;
         let failed = || "the settings could not be read".to_string();
         let (loaded, engines) = read.unwrap_or_else(|_| (Err(failed()), Err(failed())));
-        build_machine_dialog(&app, &parent, &m, loaded, engines, notes);
+        let dialog = build_machine_dialog(&app, &parent, &m, loaded, engines, notes);
+        if let Some(page) = page {
+            dialog.show_titled(&page);
+        }
     });
 }
 
@@ -187,7 +194,7 @@ fn apply_with(
     });
 }
 
-/// Show the machine's settings again from its file after an edit.
+/// Show the machine's settings again from its file after an edit, on the page it was made on.
 fn reopen(
     app: &Rc<App>,
     parent: &adw::ApplicationWindow,
@@ -198,8 +205,10 @@ fn reopen(
     *m.entry.borrow_mut() = library::fresh(&app.core, &m.dir);
     crate::window::rebuild_hero(m);
     crate::window::refresh(app);
+    // Notes are about the Network page, which the dialog then opens on.
+    let page = notes.is_empty().then(|| dialog.visible_page()).flatten();
     dialog.close();
-    present_with(app, parent, m, notes);
+    present_with(app, parent, m, notes, page);
 }
 
 /// While the machine runs, the line at the top of a page that says why its hardware is locked,
@@ -364,7 +373,7 @@ fn build_machine_dialog(
     loaded: Result<Loaded, String>,
     engines: Result<Vec<EngineOption>, String>,
     notes: Vec<Line>,
-) {
+) -> Prefs {
     let dialog = Prefs::new(&format!("{} Settings", m.name));
     dialog.set_widget_name("settings.dialog");
     BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -493,6 +502,23 @@ fn build_machine_dialog(
             }
             hw.add(&g);
             dialog.add(&hw);
+            if let Some(modules) = &l.modules {
+                let page = adw::PreferencesPage::builder()
+                    .title("Modules")
+                    .icon_name("view-grid-symbolic")
+                    .build();
+                add_locked(app, &dialog, &page, running);
+                let (app, parent, m, d) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
+                let edit = move |edits| {
+                    let change = ModuleChange {
+                        edits,
+                        ..Default::default()
+                    };
+                    apply(&app, &parent, &m, &d, Change::EditModules(change));
+                };
+                crate::modules::fill(&page, &dialog, modules, running, Rc::new(edit));
+                dialog.add(&page);
+            }
 
             let gfx = adw::PreferencesPage::builder()
                 .title(UiString::Graphics.text())
@@ -801,6 +827,7 @@ fn build_machine_dialog(
     input_page.add(&g);
     dialog.add(&input_page);
     dialog.present(Some(parent));
+    dialog
 }
 
 /// One row per downloaded disk, each with Remove; `rows` holds the rows shown now.

@@ -14,8 +14,9 @@ New:
   them. A wrong choice lists the right ones.
 - **Build an Origin or Onyx from its modules.** `origami create --product origin3400
   --module 001c10=c-brick:4 ...` takes the bricks, node boards and cables, and
-  `origami config modules` changes those of a stopped machine. This needs a newer
-  QEMU than sgi-origami 11.1.90-16.
+  `origami config modules` changes those of a stopped machine. On Linux they are
+  under Modules in the machine's settings. This needs a newer QEMU than
+  sgi-origami 11.1.90-16.
 - `origami info` says whether SGI sold the machine as it is.
 - **The Indigo and the MIPS Magnum.** `origami create DIR --product indigo --prom
   FILE` makes an R4000 or R3000 Indigo, and `--product magnum` a Magnum for

@@ -1295,6 +1295,46 @@ def settings():
         a.stop()
 
 
+def modules():
+    """The bricks of an Origin 3200 are added, moved and taken out in Settings. Needs a QEMU that lists modules."""
+    create_machine("o3200", "origin3200")
+    a = App()
+    read = lambda: open(os.path.join(lib, "o3200", "machine.toml")).read()
+    row = lambda at: a.req("widget module.row." + at).get("found")
+    act = lambda what: a.wait(what, lambda: a.req("activate " + what).get("ok"), 30, 0.5)
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open o3200")
+        a.req("invoke machine.settings o3200")
+        a.wait("the modules", lambda: row("001i14"), 60, 0.5)
+        before = read()
+        act("module.add")
+        for entry in ("module.type I-brick", "module.at 001i11"):
+            act(entry)
+        time.sleep(1)
+        shot("modules-add")
+        act("module.done")
+        added = a.wait("the brick", lambda: 'at = "001i11"' in read() and row("001i11"), 60, 0.5)
+        check("a brick is added in Settings", added, read())
+        time.sleep(1)
+        shot("modules")
+        act("module.row.001i11")
+        act("module.at 001i17")
+        act("module.done")
+        moved = a.wait("the move", lambda: 'at = "001i17"' in read() and row("001i17"), 60, 0.5)
+        check("and moved", moved and "001i11" not in read(), read())
+        act("cable.add")
+        act("cable.from 001c04/")
+        act("module.done")
+        time.sleep(3)
+        check("a cable from a port to itself is refused", "[[cable]]" not in read(), read())
+        act("module.remove.001i17")
+        gone = a.wait("the file", lambda: read() == before, 60, 0.5)
+        check("and taken out, which leaves the file as it was", gone, read())
+    finally:
+        a.stop()
+
+
 def engines():
     """The engine is chosen in Settings, and a machine starts with stand-ins only once they are accepted."""
     create_machine("octane2")
@@ -3244,7 +3284,7 @@ def crash_report():
     check("the backtrace shows the crash and every thread", "<signal handler called>" in trace and "origami_gtk::main" in trace and trace.count("\nThread ") > 1, trace[-2000:])
 
 
-SCENARIOS = {"crash-report": crash_report, "library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "engines": engines, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "capture-refused": capture_refused, "supplied-prom": supplied_prom, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
+SCENARIOS = {"crash-report": crash_report, "library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "engines": engines, "modules": modules, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "capture-refused": capture_refused, "supplied-prom": supplied_prom, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
 try:
     SCENARIOS[scenario]()
 finally:

@@ -851,6 +851,7 @@ Once you change a machine's modules, `machine.toml` lists them, and the files in
 go with it. Those of a module you take out stay in `state/` and are used again when
 it comes back. To swap two modules, move one to a free location first. A change
 that would leave a drive, a graphics pipe or a board in another module is refused.
+On Linux the same is under Modules in the machine's settings.
 
 QEMU sgi-origami 11.1.90-16 and older build only the machines SGI sold, so they
 refuse a change of modules.
