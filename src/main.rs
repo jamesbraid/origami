@@ -1102,11 +1102,19 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     &cancelled,
                 );
                 drop(interrupt);
-                let (pid, eph_dir) = started?;
-                if origami_qemu::interrupt::raised() {
+                // Say what cancelled: a caller's time limit signals a slow start too.
+                const SIGNALLED: &str = "the start was cancelled: origami got SIGINT or SIGTERM (Ctrl-C, or a caller's time limit)";
+                let (pid, eph_dir) = started.map_err(|e| {
+                    if cancelled() && e.to_string() == "the start was cancelled" {
+                        SIGNALLED.into()
+                    } else {
+                        e
+                    }
+                })?;
+                if cancelled() {
                     let stop_dir = eph_dir.as_deref().unwrap_or(dir);
                     origami_host::client::force_stop(stop_dir)?;
-                    return Err("the start was cancelled".into());
+                    return Err(SIGNALLED.into());
                 }
                 if json_out {
                     emit_json(&json!({

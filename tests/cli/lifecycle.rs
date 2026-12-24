@@ -376,6 +376,11 @@ fn cancelled_start_in(mode: &[&str], fake: &str) {
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("cancelled"), "{error}");
+    // A detached start names the signal: its caller may not know it sent one.
+    assert!(
+        mode.is_empty() || error.contains("SIGINT or SIGTERM"),
+        "{error}"
+    );
     wait_until("QEMU to stop", Duration::from_secs(15), || !alive(qemu));
     assert!(cancelled.elapsed() < Duration::from_secs(15));
     assert!(!machine.join("state/run.json").exists());

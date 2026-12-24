@@ -54,6 +54,8 @@ Fixes:
 - A `guest boot` timeout says which step it was waiting for and what the
   console last showed.
 - `guest cp` names the local file it cannot read or write.
+- `run -d` says that a signal cancelled the start. A slow start under a
+  caller's time limit looked as if Origami had given up.
 
 These come with QEMU sgi-origami 11.1.90-18.
 
