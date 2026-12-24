@@ -50,6 +50,8 @@ pub struct ConsolePort {
     pub primary: bool,
     /// The `-serial` index the line takes.
     pub index: usize,
+    /// As [`SerialLine::start_input`].
+    pub start_input: Vec<u8>,
 }
 
 /// The lines a console choice can name, in `-serial` order.
@@ -59,6 +61,9 @@ pub fn console_choices(build: &Build) -> Vec<ConsolePort> {
             name: name.into(),
             primary,
             index,
+            start_input: (build.consoles.iter())
+                .find(|line| line.serial == Some(index as u32))
+                .map_or_else(Vec::new, |line| line.start_input.clone()),
         })
         .collect()
 }
@@ -125,6 +130,7 @@ mod tests {
             node: 1,
             chardev: Some("node1_ioc3_a".into()),
             serial: Some(4),
+            start_input: vec![],
             at: None,
         });
         assert_eq!(
@@ -155,6 +161,7 @@ mod tests {
                 node,
                 chardev: Some(format!("{at}/l1")),
                 serial: Some(4 + node),
+                start_input: vec![4],
                 at: Some(at.into()),
             });
         }
@@ -173,6 +180,7 @@ mod tests {
             build.modules[index].partition = Some(partition);
         }
         assert_eq!(names(&build), [(5, "001c07/l1".into())]);
+        assert_eq!(console_choices(&build)[3].start_input, [4]);
         assert_eq!(default_console(&build).unwrap(), "l1");
     }
 }

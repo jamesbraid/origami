@@ -4245,6 +4245,7 @@ mod tests {
                 node: 1,
                 chardev: Some("node1_ioc3_a".into()),
                 serial: Some(4),
+                start_input: vec![],
                 at: None,
             });
         let origin2000 = &origin2000;

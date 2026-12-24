@@ -588,6 +588,7 @@ fn serve_external_iris(
                 pcap: None,
                 removable: launched.removable,
                 connect_console: true,
+                line_input: vec![],
                 keep: Box::new((launched.keep, lock, shares)),
             })
         },

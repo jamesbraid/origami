@@ -60,12 +60,18 @@ fn read_line(reader: &mut BufReader<Stream>, deadline: Instant) -> Option<String
 }
 
 impl Watch {
-    pub(crate) fn start(dir: &Path, events: Events, rec: Record) -> Option<Watch> {
+    /// Count resets into the run record, and call `on_reset` after each.
+    pub(crate) fn start(
+        dir: &Path,
+        events: Events,
+        rec: Record,
+        on_reset: impl Fn() + Send + 'static,
+    ) -> Option<Watch> {
         let stop = Arc::new(AtomicBool::new(false));
         let (dir, flag) = (dir.to_path_buf(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("origami-resets".into())
-            .spawn(move || run(&dir, events.reader, rec, &flag))
+            .spawn(move || run(&dir, events.reader, rec, &flag, on_reset))
             .ok()?;
         Some(Watch { stop, thread })
     }
@@ -77,13 +83,20 @@ impl Watch {
     }
 }
 
-fn run(dir: &Path, mut reader: BufReader<Stream>, mut rec: Record, stop: &AtomicBool) {
+fn run(
+    dir: &Path,
+    mut reader: BufReader<Stream>,
+    mut rec: Record,
+    stop: &AtomicBool,
+    on_reset: impl Fn(),
+) {
     let mut line = String::new();
     while !stop.load(Ordering::Acquire) {
         match reader.read_line(&mut line) {
             Ok(0) => return,
             Ok(_) => {
                 if is_reset(&line) {
+                    on_reset();
                     rec.resets += 1;
                     if let Err(e) = record::write(dir, &rec) {
                         eprintln!("origami: cannot record a guest reset: {e}");
@@ -169,7 +182,7 @@ mod tests {
         let mut qemu = qemu.join().unwrap();
         // Sent before the count starts: it waits in the socket.
         qemu.write_all(b"{\"event\":\"RESET\"}\n").unwrap();
-        let watch = Watch::start(dir.path(), events, rec).unwrap();
+        let watch = Watch::start(dir.path(), events, rec, || {}).unwrap();
         wait_for_resets(dir.path(), 1);
         watch.finish();
     }
@@ -183,7 +196,9 @@ mod tests {
             std::thread::spawn(move || accept_monitor(Stream::Tcp(listener.accept().unwrap().0)));
         let events = subscribe(port, None).unwrap();
         let mut qemu = qemu.join().unwrap();
-        let watch = Watch::start(dir.path(), events, rec).unwrap();
+        let (called, calls) = std::sync::mpsc::channel();
+        let on_reset = move || called.send(()).unwrap();
+        let watch = Watch::start(dir.path(), events, rec, on_reset).unwrap();
         let reset = br#"{"event": "RESET", "data": {"guest": true, "reason": "guest-reset"}}"#;
         // One line arrives in two writes: it counts once, when complete.
         qemu.write_all(&reset[..20]).unwrap();
@@ -195,5 +210,6 @@ mod tests {
         wait_for_resets(dir.path(), 2);
         watch.finish();
         assert_eq!(record::read(dir.path()).unwrap().resets, 2);
+        assert_eq!(calls.iter().count(), 2);
     }
 }

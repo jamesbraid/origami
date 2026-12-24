@@ -85,6 +85,7 @@ Fixed:
 - `origami ps` lists a machine that is too busy to answer.
 - A new Indigo, Tezro or Onyx 350 made by its product has graphics, and `create` says
   when a machine has none.
+- The console of an Altix 3000 starts by itself. Its L1 controller waited for Ctrl-D.
 - An input that a machine takes per board, such as Prism's `l1-type-code`, reaches QEMU.
 - `run --iris BIN` on a QEMU machine is refused without `--engine iris`. It
   used to start QEMU without saying so.

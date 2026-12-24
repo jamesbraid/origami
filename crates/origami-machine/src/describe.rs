@@ -364,6 +364,10 @@ pub struct SerialLine {
     /// bound some other way.
     #[serde(default)]
     pub serial: Option<u32>,
+    /// What the line needs typed once after power-on and each reset to become a console, such as
+    /// the Ctrl-D that leaves an L1's command mode.
+    #[serde(default)]
+    pub start_input: Vec<u8>,
 }
 
 /// The guest-time choices of a machine. Only the defaults matter to a

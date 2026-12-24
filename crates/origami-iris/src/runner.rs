@@ -367,6 +367,7 @@ pub fn serve_with_options(
             pcap: None,
             removable: removable.into_iter().map(|(name, _)| name).collect(),
             connect_console: true,
+            line_input: vec![],
             keep: Box::new((clocks, marker, lock)),
         })
     };

@@ -767,6 +767,10 @@ Onyx4, Altix and every Origin or Onyx 300, 350 and 3000, and the first serial po
 on the others. On a machine with graphics, the PROM and IRIX may use the
 graphics head as the console instead, and the serial line stays quiet.
 
+An Altix 3000's `l1` starts in the controller's command mode and prints nothing until
+it gets Ctrl-D. Origami sends that at each start and guest reset, unless `[[port]]`
+connects `l1` to a socket of yours: then you have to send it.
+
 A Fuel whose PROM has `console=d` set talks on IOC3 port A. Choose the line
 while the machine is stopped:
 

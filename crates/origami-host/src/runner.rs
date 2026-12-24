@@ -7,12 +7,12 @@
 //! never locked out by the runner. [`host`] runs any engine's session;
 //! [`serve`] is QEMU's.
 
-use crate::broker::{Broker, Config, RawPort};
+use crate::broker::{Broker, Config, InputSink, RawPort};
 use crate::host::{state_text, Host};
 use crate::link::{Link, LinkSink};
 use origami_engine::{RunState, Session, Stop, Wake};
 use origami_machine::control as record;
-use origami_machine::{Build, Description, MachineFile, Result};
+use origami_machine::{Build, Description, MachineFile, PortBinding, Result};
 use origami_protocol::Server;
 use origami_qemu::runtime::{self, Display, LaunchOptions, Runtime};
 use origami_qemu::QemuEngine;
@@ -118,6 +118,8 @@ pub struct Hosted {
     /// Connect the console lines at once and log their output, for an engine
     /// that keeps no log itself.
     pub connect_console: bool,
+    /// What to send on each serial line, by its name, at the start and after each reset.
+    pub line_input: Vec<(String, Vec<u8>)>,
     /// Held until the machine exits: the machine lock, the share switch.
     pub keep: Box<dyn std::any::Any + Send>,
 }
@@ -249,6 +251,10 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             pcap: launched.pcap.clone(),
             removable: launched.removable.iter().map(|(n, _)| n.clone()).collect(),
             connect_console: false,
+            line_input: origami_machine::serial::console_choices(a.build)
+                .into_iter()
+                .map(|line| (line.name, line.start_input))
+                .collect(),
             keep: Box::new(launched),
         })
     };
@@ -288,6 +294,17 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
     }
     drop(ephemeral);
     result
+}
+
+/// The lines that need input before they are consoles. Origami sends nothing on
+/// one the user connects to a socket.
+fn lines_to_start<'a>(
+    lines: &'a [(String, Vec<u8>)],
+    bound: &'a [PortBinding],
+) -> impl Iterator<Item = &'a (String, Vec<u8>)> {
+    let bound = |name: &str| bound.iter().any(|port| port.name == name);
+    let needs = move |(name, input): &&(String, Vec<u8>)| !input.is_empty() && !bound(name);
+    lines.iter().filter(needs)
 }
 
 /// Redirect stdout/stderr off `logs/runner.log` before deleting an ephemeral dir so NFS does not silly-rename it.
@@ -503,6 +520,19 @@ fn host_impl(
         });
     }
     let lines: Vec<_> = line_specs.iter().map(|line| line.link.clone()).collect();
+    let start_input: Vec<_> = lines_to_start(&hosted.line_input, &hosted.port_bindings)
+        .filter_map(|(name, input)| {
+            let line = line_specs.iter().find(|line| line.name == *name)?;
+            Some((line.link.clone(), input.clone()))
+        })
+        .collect();
+    let start_lines = move || {
+        for (link, input) in &start_input {
+            if let Err(e) = LinkSink(link.clone()).write_input(input, Duration::from_secs(2)) {
+                eprintln!("origami: cannot start the console on a serial line: {e}");
+            }
+        }
+    };
     let host = Host::with_lines(
         hosted.engine,
         dir,
@@ -640,13 +670,15 @@ fn host_impl(
     let events = (hosted.events_port != 0 || hosted.events_socket.is_some())
         .then(|| crate::resets::subscribe(hosted.events_port, hosted.events_socket.as_deref()))
         .flatten();
+    start_lines();
     record::clear_exit(state_dir);
     if let Err(e) = record::write(state_dir, &rec) {
         let _ = session.stop(Stop::Force);
         return Err(e);
     }
-    let counting =
-        events.and_then(|events| crate::resets::Watch::start(state_dir, events, rec.clone()));
+    let counting = events.and_then(|events| {
+        crate::resets::Watch::start(state_dir, events, rec.clone(), start_lines)
+    });
     if hosted.connect_console {
         for line in &lines {
             line.keep_log();
@@ -754,6 +786,18 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn a_line_the_user_connects_gets_no_input_from_origami() {
+        let lines = [("l1".to_string(), vec![4]), ("ioc3_a".to_string(), vec![])];
+        assert!(lines_to_start(&lines, &[]).eq(&lines[..1]));
+        let bound = [PortBinding {
+            name: "l1".into(),
+            socket: "/run/l1".into(),
+            protocol: "raw".into(),
+        }];
+        assert_eq!(lines_to_start(&lines, &bound).count(), 0);
+    }
+
+    #[test]
     fn the_run_record_says_when_and_how_the_engine_was_started() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("state")).unwrap();
@@ -789,6 +833,7 @@ mod tests {
                     pcap: None,
                     removable: vec![],
                     connect_console: false,
+                    line_input: vec![],
                     keep: Box::new(()),
                 })
             })
@@ -869,6 +914,7 @@ mod private_tests {
                     pcap: None,
                     removable: vec!["cd".into()],
                     connect_console: false,
+                    line_input: vec![("console".into(), vec![4]), ("bound".into(), vec![4])],
                     keep: Box::new(()),
                 })
             })
@@ -881,6 +927,17 @@ mod private_tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         };
+        // A line that needs input before it is a console has had it by now.
+        let mut sent = [0; 1];
+        let (mut peer, _) = listener.accept().unwrap();
+        std::io::Read::read_exact(&mut peer, &mut sent).unwrap();
+        assert_eq!(sent, [4]);
+        peer.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        assert!(
+            std::io::Read::read(&mut peer, &mut sent).is_err(),
+            "sent once"
+        );
         assert_eq!(rec.control_port, 0);
         assert_eq!(rec.console_port, 0);
         assert_eq!(rec.control_socket.as_deref(), Some(socket.as_path()));
@@ -923,7 +980,6 @@ mod private_tests {
         let console_client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
         let (data, raw) = console_client.console("", false, None).unwrap();
         let data: origami_protocol::ConsoleData = serde_json::from_value(data).unwrap();
-        let (peer, _) = listener.accept().unwrap();
         let console =
             origami_qemu::RunnerConsole::new(raw, data.live_from.saturating_sub(data.start));
         assert_eq!(origami_engine::ConsoleIo::history_len(&console), 0);
@@ -949,7 +1005,7 @@ mod private_tests {
         let dir = root.path().to_path_buf();
         let socket = dir.join("control.sock");
         let serial = dir.join("serial.sock");
-        let _listener = std::os::unix::net::UnixListener::bind(&serial).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&serial).unwrap();
         let runner_dir = dir.clone();
         let runner_socket = socket.clone();
         let (seen, session_seen) = std::sync::mpsc::channel();
@@ -983,6 +1039,7 @@ mod private_tests {
                     pcap: None,
                     removable: Vec::new(),
                     connect_console: false,
+                    line_input: vec![("console".into(), vec![])],
                     keep: Box::new(()),
                 })
             })
@@ -1011,6 +1068,9 @@ mod private_tests {
             })
             .unwrap();
         thread.join().unwrap().unwrap();
+        // Nothing was sent on a line that starts as a console.
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
     }
 
     #[cfg(unix)]
@@ -1090,6 +1150,7 @@ mod private_tests {
                     pcap: Some(pcap_src),
                     removable: Vec::new(),
                     connect_console: false,
+                    line_input: vec![],
                     keep: Box::new(()),
                 })
             })
@@ -1166,6 +1227,7 @@ mod private_tests {
                     pcap: None,
                     removable: Vec::new(),
                     connect_console: false,
+                    line_input: vec![],
                     keep: Box::new(()),
                 })
             })
