@@ -21,7 +21,12 @@ func scheduleSceneSelfTest(out: String) {
     }
     func poll() {
         let age = Date().timeIntervalSince(start)
-        if let window = sceneMainWindow(), age > 3 {
+        // ci.sh puts one machine in the library; the window is named after it once it is selected.
+        let machine = Shared.model.models.first
+        if let machine, Shared.model.selectedModel == nil { Shared.model.select(machine.id) }
+        if let window = sceneMainWindow(), age > 3, window.title == machine?.name || age > 20 {
+            let named = machine != nil && window.title == machine?.name && window.subtitle == machine?.word
+            emit(["step": "scene-title-names-the-machine-and-subtitle-its-state", "ok": named, "title": window.title, "subtitle": window.subtitle])
             let items = window.toolbar?.items ?? []
             if let frame = window.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
                 frame.cacheDisplay(in: frame.bounds, to: rep)
@@ -42,7 +47,7 @@ func scheduleSceneSelfTest(out: String) {
             window.makeKeyAndOrderFront(nil)
             let close = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Close" }
             emit(["step": "scene-close-is-dimmed-in-the-library-window", "ok": close != nil && close?.isEnabled == false, "found": close != nil])
-            finish(single && width >= 200 && words.isEmpty && close?.isEnabled == false)
+            finish(named && single && width >= 200 && words.isEmpty && close?.isEnabled == false)
         }
         if age > 60 { finish(false, ["error": "the main window never showed its toolbar"]) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { poll() } }

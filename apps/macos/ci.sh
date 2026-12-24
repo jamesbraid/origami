@@ -39,7 +39,8 @@ echo "display self-test exit status: $display_code"
 
 # The app's own window scene, which only a launch through `open` brings up. The result comes back in the
 # output file, since `open` does not pass on an exit status.
-rm -rf $work/scene-machines; mkdir -p $work/scene-machines
+rm -rf $work/scene-machines; mkdir -p $work/scene-machines/octane
+cp $root/tests/fixtures/machines/format5-octane2-everything.toml $work/scene-machines/octane/machine.toml
 open -W -n --stdout $work/out/selftest-scene.jsonl --stderr $work/out/selftest-scene.err $work/Origami.app \
     --args --selftest-scene $work/out --machines $work/scene-machines
 cat $work/out/selftest-scene.jsonl

@@ -1462,9 +1462,6 @@ func runSelfTest(library: String, out: String) {
         let ours = items.filter { !$0.itemIdentifier.rawValue.hasPrefix("NSToolbar") }
         check("toolbar-has-no-state-pill", ours.allSatisfy { ToolbarTip.byLabel[$0.label] != nil },
               ["unnamed": ours.filter { ToolbarTip.byLabel[$0.label] == nil }.map { $0.itemIdentifier.rawValue }])
-        let shown = app.current
-        check("title-names-the-machine-and-subtitle-its-state", main.title == (shown?.name ?? ui(.origami)) && main.subtitle == (shown?.word ?? ""),
-              ["title": main.title, "subtitle": main.subtitle, "word": shown?.word ?? ""])
         if let frame = main.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
             frame.cacheDisplay(in: frame.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/ui-main-window.png"))
