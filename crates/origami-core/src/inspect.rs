@@ -79,6 +79,7 @@ pub fn listing(
 pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
     let loaded = open(engine, dir)?;
     let (machines, file) = (&loaded.machines, &loaded.file);
+    origami_machine::peripherals::refuse(file)?;
     let offer = loaded.build()?;
     check_prom(dir, file, &offer)?;
     let mut report = Report::default();

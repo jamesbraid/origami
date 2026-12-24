@@ -61,6 +61,7 @@ pub fn clone_machine(
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
     }
+    origami_machine::peripherals::check_number_files(&src, &read_machine(&src)?)?;
     let name = dst
         .file_name()
         .ok_or_else(|| format!("invalid destination path: {}", dst.display()))?;
@@ -497,6 +498,44 @@ mod tests {
             read_machine(&dst).unwrap().drive[0].image,
             "drives/disk.raw"
         );
+    }
+
+    #[test]
+    fn a_clone_uses_the_same_dongle_number_file() {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = (root.path().join("src"), root.path().join("dst"));
+        let prom = root.path().join("prom.bin");
+        fs::write(&prom, [0u8; 16]).unwrap();
+        let engine = FakeEngine::new();
+        let machines = engine.describe().unwrap();
+        let (preset, _) = origami_machine::profiles::presets(&machines).remove(0);
+        let mut spec = crate::MachineSpec::new(&src, &preset);
+        spec.firmware.boot_prom = Some(prom);
+        crate::create(&engine, &spec).unwrap();
+        let mut file = read_machine(&src).unwrap();
+        let mut number_in = |dir: &Path| {
+            let number = dir.join("dongle-number");
+            fs::write(&number, b"6502").unwrap();
+            file.peripheral = vec![origami_machine::peripherals::Peripheral {
+                line: "ttyS1".into(),
+                devices: vec!["discreet-dongle".into()],
+                options: Default::default(),
+            }];
+            file.number_file = vec![origami_machine::peripherals::NumberFile {
+                line: "ttyS1".into(),
+                number_file: number.display().to_string(),
+            }];
+            write_machine(&src, &file).unwrap();
+            file.number_file.clone()
+        };
+        number_in(&src);
+        let refused = clone_machine(&engine, &src, &dst, false).unwrap_err();
+        assert!(refused.to_string().contains("outside the machine's folder"));
+        fs::remove_file(src.join("dongle-number")).unwrap();
+        let outside = number_in(root.path());
+        clone_machine(&engine, &src, &dst, false).unwrap();
+        assert_eq!(read_machine(&dst).unwrap().number_file, outside);
+        assert!(!dst.join("dongle-number").exists());
     }
 
     #[test]

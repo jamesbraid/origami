@@ -464,6 +464,8 @@ mod tests {
                 path: std::env::temp_dir(),
             }],
             port: vec![],
+            peripheral: vec![],
+            number_file: vec![],
             firmware: None,
             firstboot: None,
             engine: crate::model::EngineChoice::qemu(&[]),

@@ -150,3 +150,29 @@ fn a_qemu_octane2_runs_on_iris_and_keeps_its_clock() {
     let ahead = time(&saved, 16) - time(&saved, 8);
     assert!((ahead - 100_000_000).abs() < 60, "{ahead}");
 }
+
+#[cfg(feature = "iris")]
+#[test]
+fn a_machine_with_a_device_on_a_serial_line_opens_and_moves_but_does_not_run() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = on_iris(root);
+    let path = dir.to_str().unwrap();
+    let mut file = read_machine(&dir).unwrap();
+    file.peripheral = vec![origami_machine::peripherals::Peripheral {
+        line: "ioc3_b".into(),
+        devices: vec!["sony-deck".into()],
+        options: Default::default(),
+    }];
+    write_machine(&dir, &file).unwrap();
+    ok(root, &["config", "set", "-m", path, "--engine", "qemu"]);
+    ok(root, &["info", "-m", path]);
+    for command in [
+        &["config", "validate", "-m", path][..],
+        &["run", "-m", path],
+        &["run", "-d", "-m", path],
+    ] {
+        let error = fail(root, command);
+        assert!(error.contains("sony-deck on serial line ioc3_b"), "{error}");
+    }
+}

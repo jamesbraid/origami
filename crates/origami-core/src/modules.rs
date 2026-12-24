@@ -347,6 +347,9 @@ impl Relocated<'_> {
         for port in &mut file.port {
             port.name = self.line(&port.name).unwrap_or_else(|| port.name.clone());
         }
+        for on in &mut file.peripheral {
+            on.line = self.line(&on.line).unwrap_or_else(|| on.line.clone());
+        }
         for part in &mut file.part {
             if let Some((kind @ ("processor" | "memory"), name)) = part.at.split_once('/') {
                 if let Some(name) = self.board(name) {
@@ -513,6 +516,9 @@ mod tests {
             [[board]]
             slot = "2/io5"
             board = "030-1457"
+            [[peripheral]]
+            line = "2/elsc"
+            devices = ["wacom"]
             [firmware.boot-prom]
             kind = "ip27-prom"
             sha256 = "00"
@@ -537,5 +543,6 @@ mod tests {
         assert_eq!(after, ["4/io5 m2-io5", "4/io3 m2-io3"]);
         let error = change(&["1", "3", "4"], &["1", "3"], &[]).unwrap_err();
         assert!(error.to_string().contains("in the module at 4"), "{error}");
+        assert_eq!(file.peripheral[0].line, "4/elsc");
     }
 }

@@ -102,6 +102,7 @@ pub fn serve_with_options(
         Some(path) => toml::from_str::<Texts>(&std::fs::read_to_string(path)?)?.parse()?,
         None => read_machine(dir)?,
     };
+    origami_machine::peripherals::refuse(&file)?;
     let machines = describe::description(Iris::Linked);
     let build = &origami_machine::validate(&machines, dir, &file)?;
     if socket_root.is_some() {

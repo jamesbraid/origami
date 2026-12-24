@@ -23,6 +23,7 @@ pub mod migrate;
 pub mod model;
 pub mod modules;
 pub mod nvram;
+pub mod peripherals;
 pub mod profiles;
 #[cfg(unix)]
 pub mod protected_media;
@@ -84,6 +85,10 @@ pub struct MachineFile {
     pub share: Vec<Share>,
     /// Peripheral port bindings (`raw` or `rfc2217`) for secondary UARTs and `plp0`.
     pub port: Vec<PortBinding>,
+    /// The devices on its serial lines.
+    pub peripheral: Vec<peripherals::Peripheral>,
+    /// Where the numbers of their dongles are.
+    pub number_file: Vec<peripherals::NumberFile>,
     /// The firmware images that seeded the stores, where known.
     pub firmware: Option<model::FirmwareRecord>,
     /// Settings applied once the PROM has initialised the machine.
@@ -725,6 +730,8 @@ pub fn validate(machines: &Description, dir: &Path, file: &MachineFile) -> Resul
         parse_rtc(rtc)?;
     }
     validate_ports(&build, &file.port)?;
+    peripherals::check(&build, file)?;
+    peripherals::check_number_files(dir, file)?;
     validate_network(file)?;
     shares::validate(file)?;
     let mut names = std::collections::HashSet::new();
@@ -1171,6 +1178,8 @@ mod tests {
             part: vec![],
             share: vec![],
             port: vec![],
+            peripheral: vec![],
+            number_file: vec![],
             firmware: None,
             firstboot: None,
             engine: model::EngineChoice::qemu(&[]),

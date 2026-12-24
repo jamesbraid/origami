@@ -3,6 +3,7 @@
 
 use crate::error::{Kind, Kinded};
 use crate::model::{EngineChoice, FirmwareRecord, FirstBoot};
+use crate::peripherals::{NumberFile, Peripheral};
 use crate::{
     graphics, migrate, vocabulary, Build, Cable, Drive, Identity, Machine, MachineFile, Module,
     Network, OptionBoard, Part, PortBinding, Result, Share,
@@ -95,6 +96,8 @@ struct Definition {
     board: Vec<OptionBoard>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drive: Vec<DefinedDrive>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    peripheral: Vec<Peripheral>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     part: Vec<Part>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +193,8 @@ struct Host {
     share: Vec<Share>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     port: Vec<PortBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    peripheral: Vec<NumberFile>,
 }
 
 impl Default for Host {
@@ -203,6 +208,7 @@ impl Default for Host {
             drive: vec![],
             share: vec![],
             port: vec![],
+            peripheral: vec![],
         }
     }
 }
@@ -390,6 +396,7 @@ fn split(file: &MachineFile) -> (Definition, Host) {
                 vendor_specific: drive.vendor_specific.clone(),
             })
             .collect(),
+        peripheral: file.peripheral.clone(),
         part: file.part.clone(),
         firmware: file.firmware.clone(),
         firstboot: file.firstboot.clone(),
@@ -417,6 +424,7 @@ fn split(file: &MachineFile) -> (Definition, Host) {
             .collect(),
         share: file.share.clone(),
         port: file.port.clone(),
+        peripheral: file.number_file.clone(),
     };
     (definition, host)
 }
@@ -486,6 +494,8 @@ fn join(definition: Definition, mut host: Host) -> Result<MachineFile> {
         part: definition.part,
         share: host.share,
         port: host.port,
+        peripheral: definition.peripheral,
+        number_file: host.peripheral,
         firmware: definition.firmware,
         firstboot: definition.firstboot,
         engine: EngineChoice {

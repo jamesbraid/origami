@@ -28,6 +28,8 @@ New:
 - **An O2 moves between QEMU and iris too**, with its flash, NVRAM and clock. The
   processor they both build is `r12000-400mhz-2mb`, and a new O2 has an R10000.
   `origami config set --processor` now changes an O2's processor.
+- `machine.toml` can record a tablet, a dongle or a tape deck on a serial line. Neither
+  engine runs them yet, so such a machine opens but does not start.
 
 Changed:
 - A new O2 starts with QEMU's own board inputs. Origami used to set

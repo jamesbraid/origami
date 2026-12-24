@@ -594,6 +594,8 @@ impl TryFrom<Format5> for MachineFile {
             part: vec![],
             share: old.share,
             port: old.port,
+            peripheral: vec![],
+            number_file: vec![],
             firmware: old.firmware,
             firstboot: old.firstboot,
             engine: EngineChoice {

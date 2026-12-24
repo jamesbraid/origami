@@ -799,6 +799,38 @@ that lists its modules, or has several, a slot has its module's location first:
 QEMU that describes its slots. sgi-origami 11.1.90-16 does not, so Origami
 refuses the board with it.
 
+`[[peripheral]]` entries in `machine.toml` say what is plugged into a serial line:
+
+```toml
+[[peripheral]]
+line = "ioc3_b"
+devices = ["wacom", "discreet-dongle"]
+
+[peripheral.wacom]
+margin_percent = 5
+```
+
+The devices are `wacom`, `discreet-dongle` and `sony-deck`. Only the tablet and the
+dongle share a line. The line cannot be the console or one that `[[port]]` connects.
+
+Each device has its options in a table of its own. `margin_percent`, 0 to 49, is how
+much of the tablet is left out along each edge. `[peripheral.sony-deck]` takes `model`,
+`standard` (`ntsc` or `pal`), `drop_frame`, `start_timecode`, `tape_minutes` and
+`preroll_seconds`.
+
+The dongle's number stays in a file outside the machine's folder, and `host.toml`
+names it. `origami clone` keeps the path and an export leaves it out. Neither copies
+the file.
+
+```toml
+[[peripheral]]
+line = "ioc3_b"
+number_file = "/home/me/dongle-number"
+```
+
+Neither engine runs these devices yet. The machine opens and can be changed, but
+`origami config validate` and `origami run` refuse it and name the line.
+
 ## Choosing the engine
 
 A machine runs on QEMU or on iris, a second, experimental emulator. `origami

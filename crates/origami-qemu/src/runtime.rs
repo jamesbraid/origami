@@ -2120,6 +2120,7 @@ pub fn launch(
     options: &LaunchOptions,
     mut interrupt: Option<crate::interrupt::Interrupt>,
 ) -> Result<Launched> {
+    origami_machine::peripherals::refuse(file)?;
     let state_dir = options.ephemeral_dir.as_deref().unwrap_or(dir);
     let ephemeral = options.ephemeral || options.ephemeral_dir.is_some();
     let cancel_file = start_cancel_file(state_dir);

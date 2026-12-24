@@ -899,6 +899,8 @@ mod tests {
             part: vec![],
             share: vec![],
             port: vec![],
+            peripheral: vec![],
+            number_file: vec![],
             firmware: None,
             firstboot: None,
             engine,

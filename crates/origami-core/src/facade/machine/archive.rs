@@ -47,6 +47,8 @@ fn snapshot(source: &Path, destination: &Path, control: &OpControl) -> CoreResul
     let _lock = origami_machine::control::try_lock_for_edit(&source)
         .map_err(CoreError::machine)?
         .ok_or_else(|| CoreError::new(ErrorKind::Busy, "Stop the machine before exporting it."))?;
+    let mut file = origami_machine::read_machine(&source).map_err(CoreError::machine)?;
+    origami_machine::peripherals::check_number_files(&source, &file).map_err(CoreError::machine)?;
     static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
     let parent = destination.parent().unwrap();
     let stage = parent.join(format!(
@@ -57,6 +59,10 @@ fn snapshot(source: &Path, destination: &Path, control: &OpControl) -> CoreResul
     let mut reserved = CreationStage::reserve(&stage)?;
     control.progress("Copying machine files");
     copy_machine_files(&source, &stage, control)?;
+    // A path on this computer says nothing where the machine goes.
+    if !std::mem::take(&mut file.number_file).is_empty() {
+        origami_machine::write_machine(&stage, &file).map_err(CoreError::machine)?;
+    }
     File::open(&stage)?.sync_all()?;
     control.publish(|| publish_stage(&stage, &destination))?;
     reserved.published(&destination);
@@ -453,6 +459,42 @@ mod tests {
             fs::read(source.join("state/run.json")).unwrap(),
             b"stale run record"
         );
+    }
+
+    #[test]
+    fn an_export_leaves_out_the_dongles_number() {
+        let (root, _core, machine) = fixture();
+        let source = std::path::Path::new(machine.key());
+        let number = root.path().join("dongle-number");
+        fs::write(&number, b"6502").unwrap();
+        let mut file = origami_machine::read_machine(source).unwrap();
+        file.peripheral = vec![origami_machine::peripherals::Peripheral {
+            line: "ttyS1".into(),
+            devices: vec!["discreet-dongle".into()],
+            options: Default::default(),
+        }];
+        file.number_file = vec![origami_machine::peripherals::NumberFile {
+            line: "ttyS1".into(),
+            number_file: number.display().to_string(),
+        }];
+        origami_machine::write_machine(source, &file).unwrap();
+        let export = |name: &str| {
+            let to = root.path().join("staged").join(name);
+            (machine.export_snapshot(&to).unwrap().wait(None), to)
+        };
+        let (state, exported) = export("Indy");
+        assert_eq!(state, OperationState::Succeeded);
+        let host = fs::read_to_string(exported.join("host.toml")).unwrap();
+        assert!(!host.contains("dongle-number"), "{host}");
+        let copy = origami_machine::read_machine(&exported).unwrap();
+        assert_eq!(copy.peripheral[0].devices, file.peripheral[0].devices);
+
+        let inside = source.join("state/dongle-number");
+        fs::write(&inside, b"6502").unwrap();
+        file.peripheral.clear();
+        file.number_file[0].number_file = inside.display().to_string();
+        origami_machine::write_machine(source, &file).unwrap();
+        assert!(matches!(export("Inside").0, OperationState::Failed(_)));
     }
 
     #[test]

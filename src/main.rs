@@ -1053,7 +1053,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 _ => resolve_target(machine_arg, json_out)?,
             };
             let dir = &target.dir;
-            let current = origami_machine::read_machine(dir)?.engine.id;
+            let file = origami_machine::read_machine(dir)?;
+            let current = file.engine.id;
             let effective_engine = args.engine.map_or(&*current, |choice| choice.as_str());
             let iris = effective_engine == origami_iris::ENGINE;
             let iris_bin = resolve_iris_bin(effective_engine, args.iris.as_deref())?;

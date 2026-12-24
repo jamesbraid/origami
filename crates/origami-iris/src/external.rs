@@ -739,6 +739,7 @@ pub fn launch(
     opts: &ExternalOptions,
     wake: Wake,
 ) -> Result<ExternalLaunched> {
+    origami_machine::peripherals::refuse(file)?;
     if !opts.bin.is_file() {
         return Err(format!("iris binary not found: {}", opts.bin.display()).into());
     }

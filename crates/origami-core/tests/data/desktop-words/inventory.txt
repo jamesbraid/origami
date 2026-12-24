@@ -84,6 +84,7 @@
 "invalid destination path: {}"
 "missing cloned overlay base: {}"
 "missing machine.toml in {}"
+"outside the machine's folder"
 "raw writes"
 "stop the machine before cloning it"
 
@@ -1974,6 +1975,24 @@
 "{name} must be one of {}"
 "{name} must be {}"
 "{}: {error}"
+
+== origami-machine/src/peripherals.rs
+" and "
+" or "
+"a number from {least} to {most}"
+"host.toml has a number_file for {line}, which has no {DONGLE}"
+"no engine can run the {} on serial line {} yet; take its [[peripheral]] out of machine.toml"
+"number_file for {} must be a full path outside the machine's folder"
+"serial line {line} has an unknown device {device}; choose {kinds}"
+"serial line {line} has options for {device}, which is not in its devices"
+"serial line {line} has two [[peripheral]] entries"
+"serial line {line} is bound to a socket by [[port]], so it takes no device"
+"serial line {line} is the console, so it takes no {}"
+"serial line {line} takes one device, or {} together"
+"the {device} on {line} has no option {name}"
+"true or false"
+"{name} of the {device} on {line} must be {what}"
+"{} has no serial line {line}; choose {names}"
 
 == origami-machine/src/profiles.rs
 "no such machine"
