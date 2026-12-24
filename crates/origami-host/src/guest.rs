@@ -948,6 +948,8 @@ pub fn exec<S: InputSink>(
     Ok(res)
 }
 
+pub(crate) const NEEDS_DISPLAY: &str = "guest boot --to desktop needs a shared display: stop the machine, then start it with `origami run -d --display shm`";
+
 /// Display and HID input handles used by `boot_to_with_desktop`.
 pub struct DesktopDriver<'a> {
     pub screen: &'a dyn ScreenSource,
@@ -976,9 +978,7 @@ pub fn boot_to_with_desktop<S: InputSink>(
     timeout: Duration,
 ) -> Result<Value, GuestError> {
     if target == BootTarget::Desktop && desktop.is_none() {
-        return Err(GuestError::Unsupported(
-            "guest boot --to desktop requires a running --display shm session".into(),
-        ));
+        return Err(GuestError::Unsupported(NEEDS_DISPLAY.into()));
     }
     let deadline = Instant::now() + timeout;
     let mut sent_esc = false;
@@ -1082,12 +1082,8 @@ pub fn boot_to_with_desktop<S: InputSink>(
                             },
                         }));
                     }
-                    let driver = desktop.ok_or_else(|| {
-                        GuestError::Unsupported(
-                            "guest boot --to desktop requires a running --display shm session"
-                                .into(),
-                        )
-                    })?;
+                    let driver =
+                        desktop.ok_or_else(|| GuestError::Unsupported(NEEDS_DISPLAY.into()))?;
                     return boot_desktop(session, &shell, opts, driver, remaining(deadline)?);
                 }
                 let h = session.ring_head();
@@ -1771,6 +1767,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(no_disp, GuestError::Unsupported(_)));
+        assert!(no_disp.to_string().contains("--display shm"), "{no_disp}");
 
         let screen = MockDesktopScreen {
             state: state.clone(),

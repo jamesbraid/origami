@@ -49,6 +49,8 @@ Fixes:
   silence.
 - Windows: QEMU no longer hangs when a machine is stopped within a second or
   two of starting.
+- `guest boot --to desktop` and `input` on a machine started without a
+  shared display say to restart it with `run --display shm`.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

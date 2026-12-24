@@ -1836,7 +1836,7 @@ impl Handler for Host {
         if target_state == crate::guest::BootTarget::Desktop && screen.is_none() {
             return Err(Reply::err(
                 ErrorKind::Unsupported,
-                "guest boot --to desktop requires a running --display shm session",
+                crate::guest::NEEDS_DISPLAY,
             ));
         }
         let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
@@ -2059,7 +2059,7 @@ impl Handler for Host {
         }
         Err(Reply::err(
             ErrorKind::Unsupported,
-            "display input requires a running --display shm session",
+            "display input needs a shared display: stop the machine, then start it with `origami run -d --display shm`",
         ))
     }
 
