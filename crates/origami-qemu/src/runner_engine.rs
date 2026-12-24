@@ -27,10 +27,11 @@ use origami_engine::{
     Wiring,
 };
 use origami_machine::control as machine_control;
+use origami_machine::describe::Problem;
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Build;
+use origami_machine::{Build, Drive};
 use qapi::qmp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -472,6 +473,22 @@ impl Engine for RunnerEngine {
 
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report {
         self.inner.validate(m, dir)
+    }
+
+    fn problems(&self, m: &Machine, build: &Build) -> Vec<Problem> {
+        self.inner.problems(m, build)
+    }
+
+    fn guest_writes(&self, dir: &MachineDir, drive: &Drive) -> Vec<PathBuf> {
+        self.inner.guest_writes(dir, drive)
+    }
+
+    fn preflight_create(&self) -> Result<()> {
+        self.inner.preflight_create()
+    }
+
+    fn check_options(&self, m: &Machine) -> Result<()> {
+        self.inner.check_options(m)
     }
 
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
@@ -1900,6 +1917,22 @@ mod tests {
             .plan(&model, &dir, &wiring)
             .unwrap();
         assert!(!checked.payload()["android_admission"].is_null());
+    }
+
+    /// Without it a move to iris leaves the writes behind.
+    #[test]
+    fn the_apps_engine_knows_what_the_guest_wrote_outside_an_image() {
+        let root = tempfile::tempdir().unwrap();
+        let image = root.path().join("disk.chd");
+        std::fs::write(root.path().join("disk.chd.diff.chd"), b"writes").unwrap();
+        let drive: Drive = serde_json::from_value(serde_json::json!({
+            "name": "disk", "type": "disk", "bus": 0, "target": 1, "image": image,
+        }))
+        .unwrap();
+        let runtime = Runtime::with_paths(root.path(), root.path(), None);
+        let engine = RunnerEngine::new(runtime, "x".into());
+        let writes = engine.guest_writes(&MachineDir::new(root.path()), &drive);
+        assert_eq!(writes, [root.path().join("disk.chd.diff.chd")]);
     }
 
     #[test]
