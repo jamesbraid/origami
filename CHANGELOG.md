@@ -22,6 +22,9 @@ New:
   `info --command` takes `--icount` too.
 
 Fixes:
+- Installing IRIX on a busy computer no longer fails with "no reply from
+  the runner in time" when the machine takes more than two seconds to
+  answer.
 - Origin 300, Origin 3000 and Onyx 3000: IOC3 serial ports A and B can be
   read, bound to a socket or chosen as the console. Only the L1 line was
   offered, so anything IRIX wrote to them was lost.

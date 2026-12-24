@@ -37,7 +37,8 @@ pub enum InstallStart {
     Held(Starter),
 }
 
-const CONNECT: Duration = Duration::from_secs(2);
+/// How long the runner has to answer. A busy host can take seconds; a runner
+/// that died closes the connection.
 const REPLY: Duration = Duration::from_secs(30);
 const RUNNER_WAIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(100);
@@ -167,12 +168,9 @@ fn runner(dir: &Path) -> Result<Client, Failure> {
     if record.control_port == 0 && record.control_socket.is_none() {
         return Err("this machine's runner has no control socket; restart the machine".into());
     }
-    let mut client = Client::connect_endpoint(
-        record.control_port,
-        record.control_socket.as_deref(),
-        CONNECT,
-    )
-    .map_err(remote)?;
+    let mut client =
+        Client::connect_endpoint(record.control_port, record.control_socket.as_deref(), REPLY)
+            .map_err(remote)?;
     client.ping().map_err(remote)?;
     Ok(client)
 }
@@ -290,6 +288,7 @@ fn write_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use origami_protocol::{Conn, Handler, Outcome, Reply, Server};
 
     fn read_all(gate: u64, pieces: Vec<Piece>) -> Vec<u8> {
         let (tx, rx) = sync_channel(pieces.len().max(1));
@@ -323,6 +322,38 @@ mod tests {
             offset,
             bytes: text.into(),
         }
+    }
+
+    /// A runner that takes its time over the console, as on a loaded PC.
+    struct SlowRunner;
+
+    impl Handler for SlowRunner {
+        fn engine(&self) -> String {
+            "test".into()
+        }
+
+        fn handle(&self, _: &Conn, _: Request) -> Outcome {
+            std::thread::sleep(Duration::from_secs(3));
+            Outcome::Raw(Reply::data(ConsoleData {
+                start: 0,
+                live_from: 0,
+                leased: true,
+                conn: 1,
+            }))
+        }
+    }
+
+    #[test]
+    fn an_install_waits_for_a_slow_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::bind("127.0.0.1:0", Arc::new(SlowRunner)).unwrap();
+        let record = control::Record {
+            control_port: server.local_addr().port(),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        control::write(dir.path(), &record).unwrap();
+        connect(dir.path(), InstallStart::Attached, Arc::new(|| false)).unwrap();
     }
 
     #[test]
