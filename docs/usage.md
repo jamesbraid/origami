@@ -4,7 +4,7 @@
 
 This guide follows a first session: install the archive, pick a machine,
 create it, start it, install IRIX, then set up networking and graphics.
-Examples use version 0.7.0. Substitute the version you downloaded.
+Put the version you downloaded in place of `VERSION` in the examples.
 
 ## Install the archive
 
@@ -19,12 +19,12 @@ includes this command, so pick one or the other. On Windows the app's
 nothing to extract. Extract the archive:
 
 ```sh
-tar -xzf origami-cli-0.7.0-linux-x86_64.tar.gz      # Linux
-tar -xzf origami-cli-0.7.0-macos-universal.tar.gz   # macOS
+tar -xzf origami-cli-VERSION-linux-x86_64.tar.gz      # Linux
+tar -xzf origami-cli-VERSION-macos-universal.tar.gz   # macOS
 ```
 
 ```powershell
-Expand-Archive .\origami-cli-0.7.0-windows-x86_64.zip -DestinationPath .\origami
+Expand-Archive .\origami-cli-VERSION-windows-x86_64.zip -DestinationPath .\origami
 ```
 
 Keep the extracted directory whole. The CLI needs the QEMU, Instigator and
@@ -52,6 +52,9 @@ processor modules and settings. `origami presets --all` shows them all.
 
 | Preset | Machine | Graphics |
 |---|---|---|
+| `indy` | Indy, on iris | XL |
+| `indigo2` | Indigo2, on iris | XL |
+| `octane2-iris` | Octane2, on iris | VPro V12 |
 | `origin200-1`, `origin200-2` | Origin 200, 1 or 2 CPUs | none |
 | `origin200-dual` | Origin 200, two chassis, 4 CPUs | none |
 | `origin200-rad4` | Origin 200, 2 CPUs | PsiTech RAD4 |
@@ -70,7 +73,7 @@ processor modules and settings. `origami presets --all` shows them all.
 | `onyx2-infinite-reality` | Onyx2 deskside, 4 CPUs | InfiniteReality2 |
 | `onyx2-rack-infinite-reality` | Onyx2 rack, 1 CPU | InfiniteReality3 |
 | `fuel-1` | Fuel | VPro V12 |
-| `o2` | O2 | none |
+| `o2` | O2 | onboard |
 | `onyx350` | Onyx 350, 4 CPUs | VPro V12 |
 | `tezro` | Tezro tower, 4 CPUs | VPro V12 |
 
@@ -256,6 +259,8 @@ read, and the machine uses that from then on:
 origami drive fold -m my-origin disk1
 ```
 
+Windows cannot do this for an `--overlay` disk that QEMU wrote to, and refuses.
+
 It does not change the image the disk had, so a shared one stays as it was. A
 copy takes minutes for a large disk and needs room for all the disk holds. If it
 is cut short, run it again.
@@ -363,7 +368,7 @@ origami config set -m my-o2 --processor r12000-400mhz-2mb
 The drives sit on the first onboard SCSI controller, which QEMU calls
 `aic0.0`, so `drive attach --type disk --target 1` works as on the other
 machines. A run counts instructions (`-icount shift=3`, with the virtual-time
-clock). With a QEMU whose catalogue asks for it, the count is paced to the host
+clock). With a QEMU whose machine list asks for it, the count is paced to the host
 clock (`align=on,sleep=on`), so IRIX keeps the right time; an older QEMU runs it
 unpaced and the guest clock runs fast. The O2 takes one to two minutes to reach
 the IRIX login.
@@ -746,7 +751,8 @@ file `SLOT-kona-flash.raw` of the machine.
 A refused choice prints the reason, such as four raster managers on an
 Onyx2 deskside or a V12 in an Octane. Onyx2 and Fuel always have graphics.
 The Origin 200 and Origin 2000 are headless unless you choose a board. The
-Origin 300, 3200, 3400 and 3900 offer no graphics.
+Origin 300, 3200, 3400, 3800 and 3900 offer no graphics unless you give them a
+V-brick ([Modules](#modules)).
 
 Graphics are fixed once the machine exists. To try other graphics, create a
 new machine and attach the old machine's disk.
@@ -754,8 +760,9 @@ new machine and attach the old machine's disk.
 ### Which serial line is the console
 
 `origami console` and a foreground run use the machine's console serial
-line. That is the L1 on Origin 300, Origin 3000, Onyx 3000, Onyx 350, Tezro and Fuel, and IOC3 port
-A on the others. On a machine with graphics, the PROM and IRIX may use the
+line. That is the system controller, called `l1`, on a Fuel, Tezro,
+Onyx4, Altix and every Origin or Onyx 300, 350 and 3000, and the first serial port
+on the others. On a machine with graphics, the PROM and IRIX may use the
 graphics head as the console instead, and the serial line stays quiet.
 
 A Fuel whose PROM has `console=d` set talks on IOC3 port A. Choose the line
@@ -854,12 +861,15 @@ that would leave a drive, a graphics pipe or a board in another module is refuse
 On Linux the same is under Modules in the machine's settings.
 
 QEMU sgi-origami 11.1.90-16 and older build only the machines SGI sold, so they
-refuse a change of modules.
+refuse a change of modules. QEMU builds the Origin 2000, Onyx2, Origin 350,
+Onyx 350, Onyx4 and Tezro from one module only, so far.
 
 ## Upgrading a machine
 
-A machine made by an older release must be upgraded once before other
-commands accept it. Stop the machine, then run the new release's CLI:
+A machine from Origami 0.3 or older must be upgraded once before other
+commands accept it, and so must a newer one that says so: its files in `state/` have
+other names now, or it recorded a node board. The rest open as they are. Stop
+the machine, then run the new release's CLI:
 
 ```sh
 origami config upgrade -m my-octane

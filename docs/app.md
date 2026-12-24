@@ -131,13 +131,16 @@ successful one shows a brief toast naming the machine.
 ## Create a machine
 
 Choose New machine (the `+` above the library, or Ctrl+N, Cmd+N on macOS).
-The dialog asks for three things.
+The dialog asks for an engine, a model, a name and a disk. **Boot PROM** is there
+for a model that needs a PROM file of yours, and **Advanced** has what most
+machines leave alone.
 
 ![The Engine list open in the New machine dialog, offering QEMU (Origami) and Iris](images/app/linux-engine.png)
 
 Engine is the emulator that runs the machine. QEMU runs every machine
-Origami knows. Iris is a second, experimental engine. It runs the Indy,
-Indigo2, O2, Octane, Octane2, Origin, Onyx, Fuel and Tezro, though most of them
+Origami knows but the Indy, the Indigo2 and the Indigo2 with an R10000 (IP28),
+which run only on Iris. Iris is a second, experimental engine. It also runs the
+O2, Octane, Octane2, Origin, Onyx, Fuel and Tezro, though most of them
 have been tried less there than on QEMU. When a model is offered by one engine
 only, the list has one entry.
 On macOS the list is left out when there is only one engine.
@@ -147,9 +150,9 @@ On macOS the list is left out when there is only one engine.
 Model is the machine to build: an Octane2, an Origin 200 and so on, with
 its CPU count, such as "Fuel, 1 CPU". The list follows the engine you picked. **Name** is the
 machine's name and its directory name. Press Create. Creating a machine for
-the first time downloads its PROM and checks it. It is the same step as
-`origami create NAME --preset PRESET` ([Create a machine](usage.md#create-a-machine))
-lists the presets.
+the first time downloads its PROM and checks it. This is
+[`origami create NAME --preset PRESET`](usage.md#create-a-machine), and
+`origami presets` lists the same models.
 
 Disk is the machine's system disk. The choices are a ready-made IRIX disk
 (first, and marked Recommended, when one is offered for the model), install
@@ -164,7 +167,7 @@ cancelled. A cancelled copy leaves the machine without a disk. The sheet
 warns when another machine already uses the file. Origami reads what is on the
 disk, such as "IRIX 6.5.30" or "OpenBSD 6.9", or "Unknown", and shows it as the
 System card on the machine's page. This is
-[`drive-create`](usage.md) and `drive-attach` from the command line.
+[`origami drive create` and `origami drive attach`](usage.md#add-a-disk).
 
 When the disk server lists a ready-made, boot-checked IRIX disk for the model
 you picked, **Ready-made IRIX disk** is offered, with a list of IRIX
@@ -186,8 +189,6 @@ same file without downloading again. Preferences, Storage lists them with a
 Remove button, which asks first and is refused while a disk is being downloaded or copied.
 The machine gets its own copy because the CHD driver keeps its
 changes beside the image file and offers no way to put them elsewhere.
-
-![New machine with Ready-made disk chosen and an IRIX release picked](images/app/linux-ready-disk.png)
 
 Advanced holds the machine ID and the Ethernet address. The ID is the
 lowest free number from 1 to 2999 and makes the serial number, host id and
