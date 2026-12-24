@@ -125,7 +125,11 @@ fn needs(machines: &Description, product: &str) -> String {
         .collect();
     let settings = usual.settings.iter();
     let given = settings.filter(|s| s.required && s.default.is_none());
-    needs.extend(given.map(|setting| format!("--set {}", setting.name)));
+    needs.extend(given.map(|setting| {
+        let slot = setting.slots.as_ref().and_then(|slots| slots.keys.first());
+        let slot = slot.map(|slot| format!(".{slot}")).unwrap_or_default();
+        format!("--set {}{slot}", setting.name)
+    }));
     match needs.is_empty() {
         true => String::new(),
         false => format!("needs {}", needs.join(" and ")),

@@ -97,7 +97,7 @@
 
 == origami-core/src/create.rs
 " and "
-"--set {}"
+"--set {}{slot}"
 "created {}"
 "needs {}"
 "no engine here builds the product {product}; choose {products}"

@@ -136,6 +136,11 @@ pub fn render(
         let definition = definition(machines, name)?;
         let target = &target(definition)?;
         let (base, form) = property_and_form(name, target)?;
+        // The list has one form per setting, but a machine can give it slots.
+        let form = match form {
+            Form::Plain if setting.slots.is_some() => Form::List,
+            form => form,
+        };
         let property = match target.kind {
             TargetKind::Cpu => format!("{}-{base}", build.processor.part.to_ascii_lowercase()),
             _ => base.to_string(),
@@ -299,6 +304,23 @@ mod tests {
         assert_eq!(
             render(&machines, origin300, &spd).unwrap().machine,
             format!(",spd-eeprom.0=,spd-eeprom.1={record}")
+        );
+    }
+
+    #[test]
+    fn a_plain_setting_that_a_machine_gives_slots_is_a_list_there() {
+        let machines = test_machines();
+        let mut fuel = preset(&machines, "fuel-1").unwrap();
+        let code = fuel.settings.iter_mut().find(|s| s.name == "l1-type-code");
+        code.unwrap().slots = Some(origami_machine::settings::Slots {
+            keys: vec!["1".into()],
+            labels: vec![],
+        });
+        let given = inputs(&[("l1-type-code.1", "98")]);
+        validate(&machines, &fuel, &given).unwrap();
+        assert_eq!(
+            render(&machines, &fuel, &given).unwrap().machine,
+            ",l1-type-code.0=,l1-type-code.1=98"
         );
     }
 
