@@ -643,7 +643,8 @@ pub fn serial_wait_line(
         Ok(record) => record,
         Err(error) => return Err(ended().unwrap_or(error)),
     };
-    let timeout = Duration::from_millis(timeout_ms.saturating_add(5_000));
+    // A busy host can hold the reply back for seconds; a runner that died closes the connection.
+    let timeout = Duration::from_millis(timeout_ms.saturating_add(30_000));
     let mut client = Client::connect_endpoint(
         record.control_port,
         record.control_socket.as_deref(),
