@@ -83,6 +83,8 @@ Fixes:
   iris are kept, and QEMU sees them. Each start overwrote them with QEMU's.
 - `origami run` on iris refuses `--icount` and `--rtc`. They are QEMU's clock
   settings and iris did not act on them.
+- External iris: port forwards are connected. They were dropped while `ps`
+  listed them. A machine with shares cannot have both, and is refused.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

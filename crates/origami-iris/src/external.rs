@@ -10,7 +10,7 @@ use origami_engine::{
     Stop, Wake,
 };
 use origami_machine::dir::MachineDir;
-use origami_machine::MachineFile;
+use origami_machine::{MachineFile, PortForward};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -362,6 +362,8 @@ pub struct ExternalLaunched {
     pub pid: u32,
     pub command_line: Vec<String>,
     pub removable: Vec<String>,
+    /// Port forwards iris was given, with their host ports.
+    pub forwards: Vec<PortForward>,
     pub keep: Box<dyn std::any::Any + Send>,
 }
 
@@ -526,6 +528,42 @@ pub struct TomlInputs<'a> {
     pub guest_stream: Option<&'a str>,
 }
 
+/// The forwards iris's NAT serves, each with its host port chosen. iris only
+/// logs a port it cannot bind, so that is refused here.
+fn resolve_forwards(file: &MachineFile, guest_stream: Option<&str>) -> Result<Vec<PortForward>> {
+    // Other modes leave forwards inactive, as they do on QEMU.
+    if file.network.mode != "user" {
+        return Ok(Vec::new());
+    }
+    if guest_stream.is_some() && !file.network.forward.is_empty() {
+        return Err(
+            "external iris cannot forward ports on a machine with shares; \
+                    remove the shares or the forwards, or run it with QEMU"
+                .into(),
+        );
+    }
+    let mut resolved = file.network.forward.clone();
+    for rule in &mut resolved {
+        if rule.host_port == 0 {
+            rule.host_port = origami_machine::control::free_port()?;
+            continue;
+        }
+        let address = ("127.0.0.1", rule.host_port);
+        let bound = if rule.protocol == "udp" {
+            std::net::UdpSocket::bind(address).map(drop)
+        } else {
+            std::net::TcpListener::bind(address).map(drop)
+        };
+        bound.map_err(|e| {
+            format!(
+                "port forward {}: host port {} is not available: {e}",
+                rule.name, rule.host_port
+            )
+        })?;
+    }
+    Ok(resolved)
+}
+
 /// Generate a verified `iris.toml` for the external `iris` binary.
 pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
     let memory = inp
@@ -628,6 +666,17 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
         .as_ref()
         .map_or(crate::nvram::DEFAULT_MAC, |i| &i.mac);
     writeln!(t, "mac = {}", quote_str(mac))?;
+    if inp.file.network.mode == "user" {
+        for rule in &inp.file.network.forward {
+            writeln!(
+                t,
+                "\n[[port_forward]]\nproto = {}\nhost_port = {}\nguest_port = {}",
+                quote_str(&rule.protocol),
+                rule.host_port,
+                rule.guest_port
+            )?;
+        }
+    }
 
     writeln!(t, "\n[scsi]")?;
     if !inp.prom_only {
@@ -1001,6 +1050,9 @@ pub fn launch(
         None
     };
     let prom_path = find_prom(dir);
+    let mut file = file.clone();
+    file.network.forward = resolve_forwards(&file, opts.guest_stream.as_deref())?;
+    let file = &file;
     let toml_text = render_external_toml(&TomlInputs {
         file,
         spec: &spec,
@@ -1223,6 +1275,7 @@ pub fn launch(
     }
 
     Ok(ExternalLaunched {
+        forwards: file.network.forward.clone(),
         session,
         primary_line: spec.primary_line.into(),
         primary_socket,
@@ -1455,6 +1508,35 @@ mod tests {
         let saved = image.metadata().unwrap().modified().unwrap();
         let seconds = saved.duration_since(UNIX_EPOCH).unwrap().as_secs();
         assert_eq!(fs::read(&record).unwrap()[8..], seconds.to_le_bytes());
+    }
+
+    #[test]
+    fn port_forwards_reach_iris_or_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("disk.raw"), [0u8; 512]).unwrap();
+        let mut file = origin200_with_disk("disk.raw", false);
+        file.network.mode = "user".into();
+        file.network.forward.push(PortForward {
+            name: "telnet".into(),
+            protocol: "tcp".into(),
+            host_port: 0,
+            guest_port: 23,
+        });
+        file.network.forward = resolve_forwards(&file, None).unwrap();
+        let port = file.network.forward[0].host_port;
+        assert_ne!(port, 0);
+        let text = render(dir.path(), &file).unwrap();
+        let toml: toml::Table = text.parse().unwrap();
+        let rule = &toml["port_forward"][0];
+        assert_eq!(rule["host_port"].as_integer(), Some(port.into()), "{text}");
+        assert_eq!(rule["guest_port"].as_integer(), Some(23), "{text}");
+
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        file.network.forward[0].host_port = taken.local_addr().unwrap().port();
+        let error = resolve_forwards(&file, None).unwrap_err().to_string();
+        assert!(error.contains("is not available"), "{error}");
+        let error = resolve_forwards(&file, Some("unix:/s")).unwrap_err();
+        assert!(error.to_string().contains("shares"), "{error}");
     }
 
     #[test]

@@ -552,7 +552,7 @@ fn serve_external_iris(
                 display_socket: None,
                 engine_version: None,
                 command_line: launched.command_line,
-                forwards: Vec::new(),
+                forwards: launched.forwards,
                 pcap: None,
                 removable: launched.removable,
                 connect_console: true,
