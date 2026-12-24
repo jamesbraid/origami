@@ -81,6 +81,7 @@ Fixed:
 - A disk or CD goes on the next SCSI bus when the first is full, and a CD changed on
   another bus stays there. On iris, a CD change on the second bus went to the first.
 - iris refuses a drive with a vendor, product or serial of its own. It ignored them.
+- `origami ps` lists a machine that is too busy to answer.
 - An input that a machine takes per board, such as Prism's `l1-type-code`, reaches QEMU.
 - `run --iris BIN` on a QEMU machine is refused without `--engine iris`. It
   used to start QEMU without saying so.

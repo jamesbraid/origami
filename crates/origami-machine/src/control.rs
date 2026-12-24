@@ -472,6 +472,12 @@ pub fn runtime_socket_for_id(runtime_dir: &Path, id: &str) -> io::Result<std::pa
     Ok(path)
 }
 
+/// The link beside a runner's `socket` to the directory that has its record.
+#[cfg(unix)]
+pub fn runtime_link(socket: &Path) -> std::path::PathBuf {
+    socket.with_extension("dir")
+}
+
 /// Root directory holding per-run ephemeral scratch directories.
 pub fn ephemeral_root() -> Result<std::path::PathBuf> {
     if let Some(custom) = std::env::var_os("ORIGAMI_EPHEMERAL_DIR")

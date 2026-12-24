@@ -416,6 +416,14 @@ fn register_unix(dir: &Path, host: &Arc<Host>) -> Option<Server> {
             eprintln!("origami: cannot clear stale runner socket: {e}");
             return None;
         }
+        // For `ps`, when this runner is too busy to answer it.
+        let link = record::runtime_link(&sock);
+        let _ = std::fs::remove_file(&link);
+        if let Err(e) =
+            std::fs::canonicalize(dir).and_then(|dir| std::os::unix::fs::symlink(dir, &link))
+        {
+            eprintln!("origami: cannot write {}: {e}", link.display());
+        }
         match Server::bind_unix(&sock, host.clone()) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -716,6 +724,12 @@ fn host_impl(
     host.state_changed("exited");
     if let Some(mut reg) = reg_server.take() {
         reg.shutdown();
+        #[cfg(unix)]
+        if let Ok(sock) =
+            record::runtime_dir().and_then(|rt| Ok(record::runtime_socket(&rt, state_dir)?))
+        {
+            let _ = std::fs::remove_file(record::runtime_link(&sock));
+        }
     }
     server.shutdown();
     if let Some(raw) = &mut raw {

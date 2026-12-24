@@ -36,6 +36,22 @@ pub struct SessionInfo {
 }
 
 impl SessionInfo {
+    fn unanswered(id: &str, dir: &Path) -> Self {
+        let record = read(dir).unwrap_or_default();
+        Self {
+            id: id.into(),
+            name: record.name,
+            engine: String::new(),
+            preset: String::new(),
+            state: NOT_ANSWERING.into(),
+            ports: vec![],
+            dir: dir.display().to_string(),
+            pid: record.pid,
+            ephemeral: false,
+            state_dir: None,
+        }
+    }
+
     fn from_status(fallback_id: &str, v: serde_json::Value) -> Self {
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
         let id = v["id"]
@@ -65,6 +81,9 @@ impl SessionInfo {
         }
     }
 }
+
+/// What `ps` says of a runner that is alive but did not answer in time.
+pub const NOT_ANSWERING: &str = "running, not answering";
 
 /// Probe active runners registered in the user runtime directory, unlinking
 /// stale entries left behind by killed processes and reaping orphaned ephemerals.
@@ -132,10 +151,14 @@ fn at_once<T: Send, R: Send>(items: Vec<T>, probe: impl Fn(T) -> Option<R> + Syn
 fn probe_entry(id: &str, path: &Path) -> Option<SessionInfo> {
     use origami_protocol::ClientError;
     use std::os::unix::fs::FileTypeExt;
-    match Client::connect_unix(path, PROBE_TIMEOUT) {
-        Ok(mut client) => {
-            let status = client.call_data(&Request::Status {}).ok()?;
-            Some(SessionInfo::from_status(id, status))
+    let link = origami_machine::control::runtime_link(path);
+    let status = Client::connect_unix(path, PROBE_TIMEOUT)
+        .and_then(|mut client| client.call_data(&Request::Status {}));
+    match status {
+        Ok(status) => Some(SessionInfo::from_status(id, status)),
+        Err(ClientError::Timeout) => {
+            let dir = std::fs::read_link(&link).unwrap_or_default();
+            Some(SessionInfo::unanswered(id, &dir))
         }
         Err(ClientError::Io(e))
             if matches!(
@@ -146,6 +169,7 @@ fn probe_entry(id: &str, path: &Path) -> Option<SessionInfo> {
             // Only unlink sockets so an unrelated file is never deleted.
             if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
                 let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(&link);
             }
             None
         }
@@ -181,9 +205,15 @@ fn probe_entry(id: &str, json_path: &Path) -> Option<SessionInfo> {
     }
     let bytes = std::fs::read(json_path).ok()?;
     let entry: origami_machine::control::RuntimeEntry = serde_json::from_slice(&bytes).ok()?;
-    let mut client = Client::connect(entry.port, PROBE_TIMEOUT).ok()?;
-    let status = client.call_data(&Request::Status {}).ok()?;
-    Some(SessionInfo::from_status(id, status))
+    let status = Client::connect(entry.port, PROBE_TIMEOUT)
+        .and_then(|mut client| client.call_data(&Request::Status {}));
+    match status {
+        Ok(status) => Some(SessionInfo::from_status(id, status)),
+        Err(origami_protocol::ClientError::Timeout) => {
+            Some(SessionInfo::unanswered(id, &entry.dir))
+        }
+        Err(_) => None,
+    }
 }
 
 /// A control connection to the machine's runner, or None when the record
@@ -1319,6 +1349,29 @@ mod tests {
         }
         let error = CreateOnWrite(dir.path(), None).write(b"x").unwrap_err();
         assert!(error.to_string().contains(dir.path().to_str().unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_that_does_not_answer_is_still_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let machine = root.path().join("fuel");
+        std::fs::create_dir_all(machine.join("state")).unwrap();
+        let record = origami_machine::control::Record {
+            name: "fuel".into(),
+            pid: 7,
+            ..Default::default()
+        };
+        origami_machine::control::write(&machine, &record).unwrap();
+        let socket = root.path().join("abc.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let link = origami_machine::control::runtime_link(&socket);
+        std::os::unix::fs::symlink(&machine, link).unwrap();
+        let found = list_sessions_in(root.path()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((&*found[0].name, found[0].pid), ("fuel", 7));
+        assert_eq!(found[0].state, NOT_ANSWERING);
+        assert_eq!(found[0].dir, machine.display().to_string());
     }
 
     /// Each probe waits for the others, which would never come one at a time.

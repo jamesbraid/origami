@@ -18,7 +18,8 @@ origami ps --json
 Each detached runner registers a private control socket in your user runtime
 directory (`$XDG_RUNTIME_DIR/origami/` on Linux, `$TMPDIR/origami-$UID/` on
 macOS, and `%LOCALAPPDATA%\Origami\running\` on Windows). `origami ps` probes
-every entry concurrently and removes stale entries left by killed processes.
+every entry concurrently and removes stale entries left by killed processes. A
+runner that does not answer within 5 seconds is listed as `running, not answering`.
 
 Use `--ephemeral` for disposable CI or agent runs. Ephemeral sessions store
 state, logs, and copy-on-write overlays outside the machine directory and delete
