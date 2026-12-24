@@ -34,6 +34,12 @@ pub struct CachedDisk {
 /// Whether `disk` is for a machine of this product and topology. The board
 /// matters only for the Indigo2, whose two boards share a product name.
 fn fits(disk: &ready::Disk, product: &str, topology: &str) -> bool {
+    // Iris names its one Indigo2, an IP22, without the board.
+    let topology = if topology == "indigo2" {
+        "indigo2_ip22"
+    } else {
+        topology
+    };
     disk.machines
         .iter()
         .any(|m| m.eq_ignore_ascii_case(product))
@@ -365,5 +371,7 @@ mod tests {
         let ip28 = disk("ip28", &["indigo2"]);
         assert!(fits(&ip28, "indigo2", "indigo2_ip28"));
         assert!(!fits(&ip28, "indigo2", "indigo2_ip22"));
+        assert!(fits(&disk("ip22", &["indigo2"]), "indigo2", "indigo2"));
+        assert!(!fits(&ip28, "indigo2", "indigo2"));
     }
 }
