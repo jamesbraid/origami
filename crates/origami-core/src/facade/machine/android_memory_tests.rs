@@ -89,6 +89,9 @@ impl Engine for QemuTestEngine {
         let mut info = self.fake.info();
         info.id = self.engine_id.into();
         info.capabilities.host_dns = self.engine_id == "iris";
+        for drives in &mut info.capabilities.disk_formats {
+            drives.formats.push(origami_engine::DiskFormat::Chd);
+        }
         info
     }
 
@@ -113,6 +116,10 @@ impl Engine for QemuTestEngine {
 
     fn validate(&self, model: &MachineModel, dir: &MachineDir) -> Report {
         self.fake.validate(&Self::as_fake_model(model), dir)
+    }
+
+    fn guest_writes(&self, dir: &MachineDir, drive: &origami_machine::Drive) -> Vec<PathBuf> {
+        dir.guest_writes(&format!("{}-overlays", self.engine_id), &[], drive)
     }
 
     fn prepare_stores(&self, offering: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
@@ -404,19 +411,63 @@ fn android_does_not_offer_an_engine_it_would_not_start_the_machine_on() {
         None,
     )
     .unwrap();
-    let options = core
-        .open_machine(&key)
-        .unwrap()
-        .engine_options(&[])
-        .unwrap();
-    let refused = |option: &crate::EngineOption| {
-        let unsupported = super::super::android_machines::unsupported_problem();
-        option.problems.iter().any(|p| p.message == unsupported)
+    let rows = core.open_machine(&key).unwrap().engine_rows().unwrap();
+    let unsupported = super::super::android_machines::unsupported_problem();
+    let refused = |row: &super::super::EngineRow| row.notes.iter().any(|note| note == unsupported);
+    assert_eq!(rows.iter().map(refused).collect::<Vec<_>>(), [false, true]);
+}
+
+/// Android starts an Octane2 on QEMU only, and the changes iris kept come along.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn android_offers_to_copy_the_disk_of_an_imported_octane2_of_iris() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, _, key) = shared_qemu_machine(root.path());
+    let source = Path::new(&key);
+    let base = source.join("drives/disk.chd");
+    std::fs::create_dir_all(source.join("drives")).unwrap();
+    let chd =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../origami-qemu/tests/fixtures/synthetic.chd");
+    std::fs::copy(chd, &base).unwrap();
+    let mut file = origami_machine::read_machine(source).unwrap();
+    file.switch_engine("iris", &[]);
+    let drive = serde_json::json!({
+        "name": "system", "type": "disk", "image": "drives/disk.chd",
+        "bus": 0, "target": 1, "overlay": true,
+    });
+    file.drive.push(serde_json::from_value(drive).unwrap());
+    origami_machine::write_machine(source, &file).unwrap();
+    let slot = origami_machine::sha256_hex(b"0:1");
+    let writes = source.join("state/iris-overlays").join(slot);
+    std::fs::create_dir_all(&writes).unwrap();
+    let identity = origami_machine::protected_media::BaseIdentity::read(&base).unwrap();
+    let identity = serde_json::to_vec(&identity).unwrap();
+    std::fs::write(writes.join("base.json"), identity).unwrap();
+    std::fs::write(writes.join("diff.chd"), b"guest writes").unwrap();
+    std::fs::write(writes.join("ready"), b"1\n").unwrap();
+
+    let open = |library: &Path| {
+        let iris = QemuTestEngine::with_engine("iris", "octane2");
+        let engines: Vec<Arc<dyn Engine>> = vec![Arc::new(QemuTestEngine::new()), Arc::new(iris)];
+        Core::new(android_config(library), engines, None).unwrap()
     };
-    assert_eq!(
-        options.iter().map(refused).collect::<Vec<_>>(),
-        [false, true]
-    );
+    // An export needs a private folder outside the library.
+    let away = tempfile::tempdir().unwrap();
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(away.path(), private).unwrap();
+    let staged = away.path().join("shared");
+    let machine = open(root.path()).open_machine(&key).unwrap();
+    let exported = machine.export_snapshot(&staged).unwrap().wait(Some(WAIT));
+    assert_eq!(exported, OperationState::Succeeded);
+    let phone = open(&away.path().join("phone"));
+    let import = phone.import_snapshot(&staged, "Octane2").unwrap();
+    assert_eq!(import.wait(Some(WAIT)), OperationState::Succeeded);
+    let machine = phone.open_machine(&import.result_machine().unwrap());
+    let rows = machine.unwrap().engine_rows().unwrap();
+    let unsupported = super::super::android_machines::unsupported_problem();
+    assert!(rows[1].current && rows[1].notes.iter().any(|note| note == unsupported));
+    let drives: Vec<_> = rows[0].drives.iter().map(|drive| &drive.title).collect();
+    assert_eq!(drives, ["System disk"], "{:?}", rows[0].notes);
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

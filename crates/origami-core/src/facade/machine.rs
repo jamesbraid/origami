@@ -30,7 +30,7 @@ use super::event::{EventKind, Slot};
 use super::install::GuideSeen;
 use super::operation::{self, Control as OpControl, Operation};
 use super::osview::Osview;
-use super::settings::{self, MachineSettings};
+use super::settings::{self, EngineRow, MachineSettings, Named};
 use super::{
     not_enough_memory, AndroidError, CpuUse, DiagnosticsGroup, MachineFacts, Redactor, UiString,
 };
@@ -196,6 +196,7 @@ pub struct MachineView {
     pub problem: Option<RunProblem>,
     /// Why the last start failed, until the next start: what a "couldn't
     /// start" card shows, so it survives a refresh.
+    /// Why the last start failed, or why the machine could not move.
     pub start_error: Option<CoreError>,
     /// One sentence for a status line.
     pub reason: String,
@@ -779,10 +780,10 @@ impl Machine {
 
     /// What each engine makes of the machine: what [`start_on`](Self::start_on)
     /// would refuse, leave out or replace. May start the engines' programs.
-    pub fn engine_options(&self, stand_ins: &[String]) -> CoreResult<Vec<crate::EngineOption>> {
+    pub fn engine_rows(&self) -> CoreResult<Vec<EngineRow>> {
         let engines: Vec<_> = self.inner.shared.engines.iter().map(|e| &**e).collect();
-        let mut options = crate::engine_options(&engines, self.inner.dir.path(), stand_ins)
-            .map_err(CoreError::machine)?;
+        let dir = self.inner.dir.path();
+        let mut options = crate::engine_options(&engines, dir, &[]).map_err(CoreError::machine)?;
         let product = self.inner.model.lock().unwrap().product.clone();
         for option in &mut options {
             // Android would move the machine there and then refuse to start it.
@@ -794,7 +795,9 @@ impl Machine {
                     .push(Problem::new("product", "system", message));
             }
         }
-        Ok(options)
+        let titles = self.inner.drive_titles()?;
+        let row = |option| EngineRow::new(option, &titles);
+        Ok(options.into_iter().map(row).collect())
     }
 
     /// Whether SGI sold the machine this way. May start the engine's program.
@@ -813,14 +816,27 @@ impl Machine {
         self.inner.on_engine(Some(engine), &[], || Ok(()))
     }
 
-    /// Fold `drives`, which [`EngineOption::drives_to_fold`] names, and move
-    /// the stopped machine to `engine`. Copies each whole disk.
-    pub fn fold_and_move(&self, engine: &str, drives: &[String]) -> CoreResult<()> {
-        let folds: Vec<_> = drives.iter().cloned().map(Change::FoldDrive).collect();
-        for fold in &folds {
-            self.apply_change(fold)?;
-        }
-        self.set_engine(engine)
+    /// Copy `drives`, which [`EngineRow::drives`] names, with what the guest
+    /// wrote apart from them, and move the stopped machine to `engine`. Cancel
+    /// works while it copies. A failed or cancelled copy changes no drive, and
+    /// the view's `start_error` keeps a failure for the machine's card.
+    pub fn fold_and_move(&self, engine: &str, drives: &[String]) -> CoreResult<Operation> {
+        self.inner.claim_edit()?;
+        let machine = self.inner.clone();
+        let (engine, drives) = (engine.to_string(), drives.to_vec());
+        Ok(self.spawn("Copy and move", true, move |control| {
+            let _editing = Editing(&machine.run);
+            let result = machine.fold_and_move(control, &engine, &drives);
+            if let Err(error) = &result {
+                if error.kind != ErrorKind::Cancelled {
+                    let mut error = error.clone();
+                    error.kind = ErrorKind::NotMoved;
+                    machine.run.lock().unwrap().start_error = Some(error);
+                }
+            }
+            machine.finish_operation();
+            result.map(|()| None)
+        }))
     }
 
     /// [`start`](Self::start) on `engine`, and stay there if it succeeds, taking
@@ -1115,6 +1131,7 @@ impl Machine {
                 }
             },
             cleanup,
+            &|_, _, _| Ok(()),
         )
         .map_err(CoreError::machine)?;
         self.inner.reload()?;
@@ -1270,14 +1287,17 @@ impl Machine {
     }
 
     /// Change the modules, or say what is wrong with the machine that would make.
-    pub(super) fn edit_modules(&self, change: &Change) -> CoreResult<Vec<Problem>> {
+    pub(super) fn edit_modules(
+        &self,
+        change: &Change,
+    ) -> CoreResult<Result<crate::Report, Vec<Problem>>> {
         self.inner.claim_edit()?;
         let _editing = Editing(&self.inner.run);
         let (engine, dir) = (self.inner.engine(), self.inner.dir.path());
         match crate::apply_change(&*engine, dir, change) {
-            Ok(_) => self.inner.reload().map(|()| vec![]),
+            Ok(report) => self.inner.reload().map(|()| Ok(report)),
             Err(error) => match error.downcast::<Problems>() {
-                Ok(problems) => Ok(problems.0),
+                Ok(problems) => Ok(Err(problems.0)),
                 Err(error) => Err(CoreError::machine(error)),
             },
         }
@@ -1850,12 +1870,18 @@ impl MachineInner {
             ));
         }
         if run.phase != Phase::Idle || self.live(&run) {
-            return Err(CoreError::new(
-                ErrorKind::Busy,
-                "stop the machine before changing its settings",
-            ));
+            let busy = match run.phase {
+                Phase::Editing => {
+                    "The machine's settings are being changed. Try again when that is done."
+                }
+                _ => UiString::PowerOffToChangeHardwareSettings.text(),
+            };
+            return Err(CoreError::new(ErrorKind::Busy, busy));
         }
         run.phase = Phase::Editing;
+        // The card stops saying that a move failed once the machine changes.
+        run.start_error
+            .take_if(|error| error.kind == ErrorKind::NotMoved);
         Ok(())
     }
 
@@ -2198,6 +2224,71 @@ impl MachineInner {
 
     /// Put the machine on its engine and do `then`. If that fails the machine
     /// goes back, unless the guest wrote to it there.
+    /// Each drive's name and the title a person knows it by.
+    fn drive_titles(&self) -> CoreResult<Vec<Named>> {
+        let dir = self.dir.path();
+        let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
+        let named = |row: super::DriveRow| Named {
+            id: row.name,
+            title: row.title,
+        };
+        let rows = super::settings::drive_rows(dir, &file, false);
+        Ok(rows.into_iter().map(named).collect())
+    }
+
+    fn fold_and_move(
+        &self,
+        control: &OpControl,
+        engine: &str,
+        drives: &[String],
+    ) -> CoreResult<()> {
+        let from = super::engine_name(&self.engine().info().id);
+        let titles = self.drive_titles()?;
+        let copied = |name: &str, done: u64, size: u64| {
+            if control.is_cancelled() {
+                return Err("the copy was cancelled".into());
+            }
+            if !done.is_multiple_of(4 << 20) && done != size {
+                return Ok(());
+            }
+            let index = drives.iter().position(|drive| drive == name).unwrap_or(0);
+            let part = done as f32 / size.max(1) as f32;
+            control.fraction((index as f32 + part) / drives.len() as f32);
+            let title = titles.iter().find(|drive| drive.id == name);
+            let title = title.map_or(name, |drive| &drive.title);
+            let (done, size) = (super::size_label(done), super::size_label(size));
+            control.progress(format!("{title}: {done} of {size}"));
+            Ok(())
+        };
+        let folds: Vec<_> = drives.iter().cloned().map(Change::FoldDrive).collect();
+        let (current, dir) = (self.engine(), self.dir.path());
+        crate::change::apply_changes_with(&*current, dir, &folds, |_| Ok(()), |_| {}, &copied)
+            .map_err(|error| {
+                let mut error = CoreError::machine(error);
+                if control.is_cancelled() {
+                    error.kind = ErrorKind::Cancelled;
+                }
+                error.message = format!(
+                    "No disk was changed, and the machine stays on {from}: {}",
+                    error.message
+                );
+                error
+            })?;
+        self.reload()?;
+        control.publish(|| Ok(()))?;
+        self.on_engine(Some(engine), &[], || Ok(()))
+            .map_err(|mut error| {
+                let drives = titles.iter().filter(|drive| drives.contains(&drive.id));
+                let drives: Vec<_> = drives.map(|drive| drive.title.as_str()).collect();
+                error.message = format!(
+                    "The machine now uses the copies of {}, but it stays on {from}: {}",
+                    drives.join(", "),
+                    error.message
+                );
+                error
+            })
+    }
+
     fn on_engine(
         &self,
         engine: Option<&str>,

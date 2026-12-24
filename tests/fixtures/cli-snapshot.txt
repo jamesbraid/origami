@@ -1374,7 +1374,7 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:10
 emu-id: 1
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr
 === origami info --command -m <ROOT>/origin200_1
@@ -1400,7 +1400,7 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:20
 emu-id: 2
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr
 === origami info --command -m <ROOT>/origin2000_8
@@ -1426,7 +1426,7 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:30
 emu-id: 3
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr
 === origami info --command -m <ROOT>/origin300_2
@@ -1453,7 +1453,7 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:40
 emu-id: 4
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr
 === origami info --command -m <ROOT>/octane_impact
@@ -1480,7 +1480,7 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:50
 emu-id: 5
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr
 === origami info --command -m <ROOT>/octane2_vpro
@@ -1513,7 +1513,7 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:60
 emu-id: 6
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr
 === origami info --command -m <ROOT>/onyx2_infinite_reality
@@ -1540,7 +1540,7 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:70
 emu-id: 7
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr
 === origami info --command -m <ROOT>/fuel_1
@@ -1716,6 +1716,6 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:80
 emu-id: 8
-runs on qemu
+runs on QEMU (Origami)
 status: stopped
 --- stderr

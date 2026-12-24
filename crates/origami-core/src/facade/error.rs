@@ -15,6 +15,8 @@ pub enum ErrorKind {
     Io,
     Protocol,
     Engine,
+    /// The machine stayed on its engine when it was to move to another.
+    NotMoved,
     Cancelled,
     Internal,
 }

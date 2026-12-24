@@ -297,12 +297,19 @@ public sealed class UniffiCoreClient : ICoreClient
     };
 
     public Task<IReadOnlyList<EngineChoice>> EngineChoicesAsync(string key) => Task.Run<IReadOnlyList<EngineChoice>>(() =>
-        M(key).EngineOptions(Array.Empty<string>()).Select(o => new EngineChoice(o.Engine, o.Name, o.Current,
-            o.Problems.Select(n => n.Message).ToList(), o.Differences.Select(n => n.Message).ToList(), o.StandInsNeeded, o.DrivesToFold)).ToList());
+        M(key).EngineRows().Select(r => new EngineChoice(r.Id, r.Name, r.Current, r.Selectable, r.Notes, NamedOf(r.StandIns), NamedOf(r.Drives))).ToList());
+
+    static IReadOnlyList<Named> NamedOf(OrigamiNamed[] all) => all.Select(n => new Named(n.Id, n.Title)).ToList();
 
     public Task SetEngineAsync(string key, string engine) => Task.Run(() => M(key).SetEngine(engine));
 
-    public Task FoldAndMoveAsync(string key, EngineChoice to) => Task.Run(() => M(key).FoldAndMove(to.Id, to.DrivesToFold.ToArray()));
+    public Task FoldAndMoveAsync(string key, EngineChoice to, IProgress<CopyProgress>? progress = null, CancellationToken ct = default) =>
+        Run(() =>
+        {
+            var op = M(key).FoldAndMove(to.Id, to.Drives.Select(d => d.Id).ToArray());
+            Watch(op, progress);
+            return op;
+        }, ct);
 
     public Task<ModulePane?> ModulePaneAsync(string key) => Task.Run(() => PaneOf(M(key).ModulePane()));
 
@@ -321,9 +328,9 @@ public sealed class UniffiCoreClient : ICoreClient
     static OrigamiModuleEntry EntryOf(ModuleEntry e) => new(e.From, e.Kind, e.At, e.Counts);
 
     static ModulePane? PaneOf(OrigamiModulePane? p) => p is null ? null : new ModulePane(
-        p.Modules.Select(m => new ModuleRow(m.At, m.Kind, m.Title, m.Detail, m.Counts, m.Refused, m.Remove)).ToList(),
+        p.Modules.Select(m => new ModuleRow(m.At, m.Kind, m.Title, m.Detail, m.Counts, m.Refused, m.Remove, (int)m.Processors, (int)m.Cables)).ToList(),
         p.Cables.Select(c => new CableRow(c.One, c.Other, c.Title, c.Detail, c.Refused, c.Remove)).ToList(),
-        p.Kinds.Select(k => new ModuleKind(k.Id, k.Name, k.HasBoards)).ToList(), p.FreePorts.ToList(), p.StandardCables, p.Problem);
+        p.Kinds.Select(k => new ModuleKind(k.Id, k.Name, k.HasBoards)).ToList(), p.FreePorts.ToList(), p.StandardCables, p.CanAddCable, p.Problem, p.Notes.ToList());
 
     public IReadOnlyList<NetworkChoice> NetworkModes() => OrigamiFfiMethods.OrigamiHostNetworkModes().Select(c => new NetworkChoice(ModeName(c.Mode), c.Label, c.Detail)).ToList();
 
@@ -596,7 +603,7 @@ public sealed class UniffiCoreClient : ICoreClient
         try { return M(key).StartProblem()?.Message; } catch (CoreException) { return null; } // a machine that will not open fails its start with the core's own error
     }
 
-    public Task StartAsync(string key, CancellationToken ct = default, EngineChoice? on = null) => Run(() => M(key).StartOn(on?.Id, on?.StandInsNeeded.ToArray() ?? Array.Empty<string>()), ct);
+    public Task StartAsync(string key, CancellationToken ct = default, EngineChoice? on = null) => Run(() => M(key).StartOn(on?.Id, on?.StandIns.Select(p => p.Id).ToArray() ?? Array.Empty<string>()), ct);
     public Task PowerOffAsync(string key, CancellationToken ct = default) => Run(() => M(key).Stop(OrigamiStopKind.Clean), ct, ignoreEnded: true);
     public Task ForceQuitAsync(string key, CancellationToken ct = default)
     {

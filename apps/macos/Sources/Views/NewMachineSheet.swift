@@ -62,7 +62,7 @@ struct NewMachineSheet: View {
                     .accessibilityHidden(true).id(product.name + o.topology)
             }
             if model.needsProm {
-                LabeledContent(Labels.NewMachine.bootProm) {
+                LabeledContent(ui(.bootProm)) {
                     Button(model.bootProm.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ui(.chooseFile)) {
                         if let file = PathPicker.choose(ui(.choose)) { model.bootProm = file.path }
                     }

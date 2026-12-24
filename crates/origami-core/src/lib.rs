@@ -29,9 +29,7 @@ mod upgrade;
 pub use change::{apply_change, apply_changes, nvram_read, Change};
 pub use clone::clone_machine;
 pub use create::{create, create_product};
-pub use engines::{
-    choose_engine, engine_options, engine_report, put_on_engine, Chosen, EngineOption,
-};
+pub use engines::{choose_engine, engine_options, put_on_engine, Chosen, EngineOption, Refused};
 pub use first_boot::apply_first_boot;
 pub use inspect::{check, directory, listing, open, show, validate, Loaded};
 pub use install::{install_addon, install_check, install_init, InstallAddon, InstallInit};

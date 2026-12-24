@@ -68,10 +68,18 @@ pub enum AlertKind {
     StandIns {
         engine: String,
         parts: Vec<String>,
+        /// Whether the machine is on another engine now.
+        moves: bool,
     },
     FoldDrives {
         engine: String,
         drives: Vec<String>,
+    },
+    /// Taking a module out; `title`, `processors` and `cables` are its row's.
+    RemoveModule {
+        title: String,
+        processors: u32,
+        cables: u32,
     },
 }
 
@@ -174,14 +182,45 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
                 .into(),
             vec![cancel(), button(UiString::Remove.text(), Destructive)],
         ),
-        AlertKind::StandIns { engine, parts } => (
+        AlertKind::StandIns { engine, parts, moves } => (
             "Start with stand-ins?".into(),
-            format!(
-                "For this run IRIX sees {engine}'s own parts, not the ones this machine records: {}.",
-                parts.join(", ")
-            ),
+            match moves {
+                true => format!(
+                    "IRIX sees {engine}'s own parts, not the ones this machine records: {}. If the machine starts, it moves to {engine} and stays there.",
+                    parts.join(", ")
+                ),
+                false => format!(
+                    "For this run IRIX sees {engine}'s own parts, not the ones this machine records: {}.",
+                    parts.join(", ")
+                ),
+            },
             vec![cancel(), button(UiString::Start.text(), Destructive)],
         ),
+        AlertKind::RemoveModule {
+            title,
+            processors,
+            cables,
+        } => {
+            let count = |n: &u32, one: &str| match n {
+                0 => None,
+                1 => Some(format!("1 {one}")),
+                n => Some(format!("{n} {one}s")),
+            };
+            let goes = [count(processors, "CPU"), count(cables, "cable")];
+            let goes: Vec<_> = goes.into_iter().flatten().collect();
+            let mut said = match goes.is_empty() {
+                true => String::new(),
+                false => format!("This also removes {}. ", goes.join(" and ")),
+            };
+            if *cables > 0 {
+                said.push_str("Cables do not come back if you add the module again. ");
+            }
+            (
+                format!("Remove {title}?"),
+                format!("{said}What its firmware remembers stays in the machine's folder for a module at the same place."),
+                vec![cancel(), button(UiString::Remove.text(), Destructive)],
+            )
+        }
         AlertKind::FoldDrives { engine, drives } => (
             format!("Copy the disks and move to {engine}?"),
             format!(

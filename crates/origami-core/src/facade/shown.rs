@@ -3,7 +3,7 @@
 
 use super::commands::Platform;
 use super::core::MachineSummary;
-use super::error::{CoreError, ErrorFix};
+use super::error::{CoreError, ErrorFix, ErrorKind};
 use super::machine::{ExitReason, MachineState, MachineView};
 use super::ui_text::UiString;
 
@@ -293,6 +293,11 @@ pub fn machine_card(
             ErrorFix::ChooseFirmware => Some(act(ChooseFirmware, "Choose firmware files…")),
             ErrorFix::ChooseDisk => Some(act(ChooseDisk, "Choose a disk…")),
         };
+        if error.kind == ErrorKind::NotMoved {
+            let title = format!("{name} couldn't move");
+            let settings = act(OpenSettings, "Open settings");
+            return Some(card(title, &error.message, vec![settings]));
+        }
         return Some(Card {
             details: error.detail.clone(),
             ..card(

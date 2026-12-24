@@ -3,7 +3,7 @@
 
 use adw::prelude::*;
 use origami_core::facade::{
-    ModuleAction, ModuleEntry, ModuleKind, ModulePane, ModuleRow, UiString,
+    AlertKind, ModuleAction, ModuleEntry, ModuleKind, ModulePane, ModuleRow, UiString,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,11 +46,13 @@ fn action_row(name: &str, title: &str, icon: &str, running: bool) -> adw::Action
     row
 }
 
-/// Makes a change, and calls back with the page of a refused one.
-type Change = Box<dyn Fn(ModuleAction, Box<dyn FnOnce(ModulePane)>)>;
+/// Makes a change, and calls back with the page of a refused one, or none
+/// where it could not be made at all.
+type Change = Box<dyn Fn(ModuleAction, Box<dyn FnOnce(Option<ModulePane>)>)>;
 
 pub struct Page {
     pub page: adw::PreferencesPage,
+    pub app: Rc<crate::app::App>,
     pub dialog: adw::Dialog,
     pub running: bool,
     pub change: Change,
@@ -60,7 +62,15 @@ pub struct Page {
 impl Page {
     fn change(self: &Rc<Self>, action: ModuleAction) {
         let page = self.clone();
-        (self.change)(action, Box::new(move |pane| page.show(pane)));
+        // One change at a time.
+        self.page.set_sensitive(false);
+        let refused = move |pane: Option<ModulePane>| {
+            page.page.set_sensitive(true);
+            if let Some(pane) = pane {
+                page.show(pane);
+            }
+        };
+        (self.change)(action, Box::new(refused));
     }
 
     /// Show `pane` in place of what the page has.
@@ -74,6 +84,16 @@ impl Page {
             row.set_title_lines(0);
             row.set_widget_name("module.problem");
             g.add(&row);
+            self.add(g);
+        }
+        if !pane.notes.is_empty() {
+            let g = adw::PreferencesGroup::new();
+            for note in &pane.notes {
+                let row = detail_row(note, "", false);
+                row.set_title_lines(0);
+                row.set_widget_name("module.note");
+                g.add(&row);
+            }
             self.add(g);
         }
         self.add(self.modules(&pane));
@@ -95,8 +115,17 @@ impl Page {
             row.set_widget_name(&format!("module.row.{}", module.at));
             let b = remove_button(&module.remove, self.running);
             b.set_widget_name(&format!("module.remove.{}", module.at));
-            let (page, at) = (self.clone(), module.at.clone());
-            b.connect_clicked(move |_| page.change(ModuleAction::Remove(at.clone())));
+            let (page, m) = (self.clone(), module.clone());
+            b.connect_clicked(move |_| {
+                let kind = AlertKind::RemoveModule {
+                    title: m.title.clone(),
+                    processors: m.processors,
+                    cables: m.cables,
+                };
+                let (then, at) = (page.clone(), m.at.clone());
+                let remove = move || then.change(ModuleAction::Remove(at));
+                crate::alerts::confirm(&page.app, &page.dialog, kind, remove);
+            });
             row.add_suffix(&b);
             let (page, module, kinds) = (self.clone(), module.clone(), pane.kinds.clone());
             row.connect_activated(move |_| page.module_dialog(&kinds, Some(&module)));
@@ -123,7 +152,8 @@ impl Page {
             g.add(&row);
         }
         let title = UiString::AddACable.text();
-        let add = action_row("cable.add", title, "list-add-symbolic", self.running);
+        let locked = self.running || !pane.can_add_cable;
+        let add = action_row("cable.add", title, "list-add-symbolic", locked);
         let (page, ports) = (self.clone(), pane.free_ports.clone());
         add.connect_activated(move |_| page.cable_dialog(&ports));
         g.add(&add);
@@ -209,6 +239,7 @@ impl Page {
                 .title(title.text())
                 .enable_search(true)
                 .model(&gtk::StringList::new(&names))
+                .selected(gtk::INVALID_LIST_POSITION)
                 .build();
             row.set_widget_name(name);
             g.add(&row);
@@ -217,13 +248,24 @@ impl Page {
         let one = end("cable.from", UiString::CableFrom);
         let other = end("cable.to", UiString::CableTo);
         let (page, ports) = (self.clone(), ports.to_vec());
+        let (from, to) = (one.clone(), other.clone());
         let done = move || {
             let port = |row: &adw::ComboRow| ports.get(row.selected() as usize).cloned();
             if let (Some(one), Some(other)) = (port(&one), port(&other)) {
                 page.change(ModuleAction::Connect([one, other]));
             }
         };
-        edit_dialog(&self.dialog, UiString::AddACable, UiString::Add, &g, done);
+        let add = edit_dialog(&self.dialog, UiString::AddACable, UiString::Add, &g, done);
+        let check = {
+            let (from, to) = (from.clone(), to.clone());
+            let chosen = |row: &adw::ComboRow| row.selected() != gtk::INVALID_LIST_POSITION;
+            Rc::new(move || add.set_sensitive(chosen(&from) && chosen(&to)))
+        };
+        check();
+        for row in [from, to] {
+            let check = check.clone();
+            row.connect_selected_notify(move |_| check());
+        }
     }
 }
 

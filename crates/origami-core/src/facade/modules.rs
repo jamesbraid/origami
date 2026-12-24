@@ -3,7 +3,7 @@
 use super::error::{CoreError, CoreResult, ErrorKind};
 use super::UiString;
 use crate::modules::{describe_one, ModuleEdit, ModuleSettings};
-use crate::{Change, ModuleChange};
+use crate::{Change, Line, ModuleChange};
 use origami_machine::describe::{self, ModuleType, Problem};
 use origami_machine::Module;
 
@@ -18,6 +18,10 @@ pub struct ModulePane {
     pub free_ports: Vec<String>,
     /// Whether the machine has the cables SGI gave one like it.
     pub standard_cables: bool,
+    /// Whether two ports are free for another cable.
+    pub can_add_cable: bool,
+    /// What the last change left behind.
+    pub notes: Vec<String>,
     /// Why the last change was refused, where no row says it.
     pub problem: Option<String>,
 }
@@ -31,6 +35,9 @@ pub struct ModuleRow {
     pub detail: String,
     /// The processors on each node board: `4,2`, empty without node boards.
     pub counts: String,
+    /// What goes with the module, for [`AlertKind::RemoveModule`](super::AlertKind::RemoveModule).
+    pub processors: u32,
+    pub cables: u32,
     pub refused: bool,
     /// What a screen reader says for its Remove button.
     pub remove: String,
@@ -89,6 +96,12 @@ fn counts(text: &str) -> Option<Vec<u32>> {
 impl ModuleSettings {
     pub(super) fn pane(&self, problems: Vec<Problem>) -> ModulePane {
         let used = |port: &String| self.cables.iter().any(|cable| cable.ends.contains(port));
+        let free_ports: Vec<_> = self.ports().into_iter().filter(|p| !used(p)).collect();
+        let row = |module: &Module| {
+            let its = |end: &String| end.split('/').next() == Some(&module.at);
+            let cables = self.cables.iter().filter(|c| c.ends.iter().any(its));
+            row(module, cables.count() as u32)
+        };
         let mut pane = ModulePane {
             modules: self.modules.iter().map(row).collect(),
             cables: self
@@ -97,12 +110,10 @@ impl ModuleSettings {
                 .map(|cable| cable_row(&cable.ends))
                 .collect(),
             kinds: self.types.iter().map(kind).collect(),
-            free_ports: self
-                .ports()
-                .into_iter()
-                .filter(|port| !used(port))
-                .collect(),
+            can_add_cable: free_ports.len() > 1,
+            free_ports,
             standard_cables: self.standard_cables,
+            notes: vec![],
             problem: None,
         };
         for problem in problems {
@@ -190,7 +201,7 @@ impl ModulePane {
     }
 }
 
-fn row(module: &Module) -> ModuleRow {
+fn row(module: &Module, cables: u32) -> ModuleRow {
     let counts: Vec<_> = module.nodes.iter().map(u32::to_string).collect();
     ModuleRow {
         at: module.at.clone(),
@@ -201,6 +212,8 @@ fn row(module: &Module) -> ModuleRow {
             boards => format!("{boards} node boards with {} CPUs", counts.join(", ")),
         },
         counts: counts.join(","),
+        processors: module.nodes.iter().sum(),
+        cables,
         refused: false,
         remove: format!("{} {}", UiString::Remove.text(), module.at),
     }
@@ -243,10 +256,15 @@ impl super::Machine {
             edits,
             ..Default::default()
         });
-        let problems = self.edit_modules(&change)?;
-        match problems.is_empty() {
-            true => self.module_pane(),
-            false => Ok(Some(settings.pane(problems))),
+        match self.edit_modules(&change)? {
+            Ok(report) => {
+                let mut pane = self.module_pane()?;
+                if let Some(pane) = &mut pane {
+                    pane.notes = report.lines.iter().filter_map(Line::shown).collect();
+                }
+                Ok(pane)
+            }
+            Err(problems) => Ok(Some(settings.pane(problems))),
         }
     }
 }

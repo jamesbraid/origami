@@ -127,8 +127,11 @@ pub fn apply_change(engine: &dyn Engine, dir: &Path, change: &Change) -> Result<
 /// Apply `changes` in order to the stopped machine in `dir`. Either all of
 /// them take effect, or the machine file and its stores are untouched.
 pub fn apply_changes(engine: &dyn Engine, dir: &Path, changes: &[Change]) -> Result<Report> {
-    apply_changes_with(engine, dir, changes, |_| Ok(()), |_| {})
+    apply_changes_with(engine, dir, changes, |_| Ok(()), |_| {}, &|_, _, _| Ok(()))
 }
+
+/// Hears the drive being folded, the bytes copied and the size, and can stop it.
+pub(crate) type Copied<'a> = &'a dyn Fn(&str, u64, u64) -> Result<()>;
 
 pub(crate) fn apply_changes_with(
     engine: &dyn Engine,
@@ -136,6 +139,7 @@ pub(crate) fn apply_changes_with(
     changes: &[Change],
     before: impl FnOnce(&origami_machine::MachineFile) -> Result<()>,
     after: impl FnOnce(&origami_machine::MachineFile),
+    copied: Copied,
 ) -> Result<Report> {
     let Some(first) = changes.first() else {
         return Ok(Report::default());
@@ -150,6 +154,7 @@ pub(crate) fn apply_changes_with(
         addressed: vec![],
         created: vec![],
         folded: vec![],
+        copied,
         moves: vec![],
         locks: vec![],
         report: Report::default(),
@@ -218,6 +223,7 @@ struct Staged<'a> {
     created: Vec<PathBuf>,
     /// The writes that new images now have, dropped once the machine uses those.
     folded: Vec<Held>,
+    copied: Copied<'a>,
     /// The stores that take other names with the machine file.
     moves: Vec<(String, String)>,
     /// Held until the machine file is written.
@@ -558,7 +564,7 @@ impl Staged<'_> {
             let file = renamed.map_or(had, |(_, to)| to.clone());
             if !new.stores.iter().any(|new| new.file() == file) {
                 let line = format!("state/{file} stays for when its module comes back");
-                self.report.detail(line);
+                self.report.note(line);
             }
         }
         self.report
@@ -818,7 +824,7 @@ impl Staged<'_> {
         }
         let held = Held { dir, drive, at };
         if !held.finished()? {
-            let image = held.fold()?;
+            let image = held.fold(&|done, size| (self.copied)(name, done, size))?;
             self.created.push(self.dir.join(&image));
             let base = held.dir.resolve(&held.drive.image);
             let mut unused = format!("this machine no longer uses {}", base.display());

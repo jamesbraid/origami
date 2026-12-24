@@ -65,11 +65,12 @@ fn state_words_cards_and_alerts_come_from_the_core() {
     let stand_ins = origami_alert(
         OrigamiAlertKind::StandIns {
             engine: "Iris".into(),
-            parts: vec!["processor/0".into()],
+            parts: vec!["processor 0".into()],
+            moves: true,
         },
         OrigamiPlatform::Linux,
     );
-    assert!(stand_ins.body.contains("Iris's own parts"));
+    assert!(stand_ins.body.contains("it moves to Iris and stays there"));
     assert_eq!(
         origami_toast(OrigamiToastKind::DiscEjected, OrigamiPlatform::Macos).text,
         "Disc ejected"

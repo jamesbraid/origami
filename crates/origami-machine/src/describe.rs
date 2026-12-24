@@ -817,7 +817,7 @@ impl Description {
         config.properties.retain(|used| defined(&used.name));
         let machine = self.machine(&config.machine);
         let machine =
-            machine.ok_or_else(|| format!("{} lists no {}", self.engine, config.machine))?;
+            machine.ok_or_else(|| format!("{} lists no {}", self.engine_name(), config.machine))?;
         let processor = self
             .processors(machine, &config.modules)
             .find(|p| p.id == config.processor)
@@ -882,6 +882,10 @@ impl Description {
         machine.processors.iter().chain(own)
     }
 
+    pub(crate) fn engine_name(&self) -> String {
+        engine_name(&self.engine)
+    }
+
     /// `error`, which says a machine is unknown, with the programs that may
     /// have it.
     pub fn with_absent_programs(&self, error: String) -> String {
@@ -890,7 +894,7 @@ impl Description {
             false => format!(
                 "{error}. Some machines need {}, which this {} does not come with",
                 self.absent_programs.join(" or "),
-                self.engine
+                self.engine_name()
             ),
         }
     }
@@ -962,7 +966,7 @@ impl Description {
         let product = &request.product;
         let problem = |code, part, message| vec![Problem::new(code, part, message)];
         let machine = self.machine(product).ok_or_else(|| {
-            let error = format!("{} has no {product}", self.engine);
+            let error = format!("{} has no {product}", self.engine_name());
             problem("machine", "system", self.with_absent_programs(error))
         })?;
         let made_of = |build: &&Build| {
@@ -1027,7 +1031,7 @@ impl Description {
             return build.map_err(|error| problem("engine", "system", error.to_string()));
         }
         if !request.modules.is_empty() {
-            let error = format!("{} does not build this {product}", self.engine);
+            let error = format!("{} does not build this {product}", self.engine_name());
             return Err(problem("module", "system", error));
         }
         let mut offered: Vec<_> = self
@@ -1132,7 +1136,7 @@ impl Description {
         file: &MachineFile,
         stand_ins: &[String],
     ) -> (Vec<Problem>, Vec<Difference>) {
-        let engine = &self.engine;
+        let engine = self.engine_name();
         let (mut problems, mut differences) = (vec![], vec![]);
         if let (Some(serial), None) = (file.serial(), self.serial_setting(build)) {
             differences.push(Difference::new(
@@ -1164,11 +1168,12 @@ impl Description {
         }
         for part in &file.part {
             let at = part.at.as_str();
+            let part_name = part_name(at);
             if !names_a_part(build, file, at) {
                 problems.push(Problem::new(
                     "part",
                     at,
-                    format!("the machine has no part {at}"),
+                    format!("the machine has no {part_name}"),
                 ));
                 continue;
             }
@@ -1180,14 +1185,14 @@ impl Description {
                 if stand_ins.iter().any(|name| name == at) {
                     differences.push(Difference::new(
                         at,
-                        format!("{engine} fits its own {at}, not {what} {value}"),
+                        format!("{engine} fits its own {part_name}, not {what} {value}"),
                     ));
                 } else {
                     problems.push(Problem::new(
                         Problem::STAND_IN,
                         at,
                         format!(
-                            "{engine} cannot fit {at} with {what} {value}; it can run with its \
+                            "{engine} cannot fit {part_name} with {what} {value}; it can run with its \
                              own as a stand-in"
                         ),
                     ));
@@ -1196,7 +1201,7 @@ impl Description {
             if let Some(serial) = part.serial.as_ref().filter(|_| at != "system") {
                 differences.push(Difference::new(
                     at,
-                    format!("{engine} does not give {at} its serial number {serial}"),
+                    format!("{engine} does not give {part_name} its serial number {serial}"),
                 ));
             }
         }
@@ -1235,6 +1240,21 @@ fn same_cables(a: &[Cable], b: &[Cable]) -> bool {
         ends
     };
     sorted(a) == sorted(b)
+}
+
+/// The engine as a person knows it; the id stays `qemu` or `iris` in files
+/// and on the command line.
+pub fn engine_name(id: &str) -> String {
+    match id {
+        "qemu" => "QEMU (Origami)".into(),
+        "iris" => "Iris".into(),
+        other => other.into(),
+    }
+}
+
+/// `processor/0` as a person reads it: `processor 0`.
+pub fn part_name(at: &str) -> String {
+    at.replacen('/', " ", 1)
 }
 
 /// Whether `at` names a part `file` has, in the form [`crate::Part::at`] gives.
@@ -1460,7 +1480,7 @@ mod tests {
                 messages(differences.into_iter().map(|d| d.message).collect()),
             )
         };
-        let left_out = "qemu does not give the machine its serial number K1";
+        let left_out = "QEMU (Origami) does not give the machine its serial number K1";
         assert_eq!(check(&machines, &file), ("".into(), left_out.into()));
 
         // An engine may take the serial as a setting only some machines have.
@@ -1490,7 +1510,7 @@ mod tests {
         let (problems, _) = check(&machines, &file);
         assert_eq!(
             problems,
-            "the machine has no part graphics/io9; io1 takes no menet; it takes io6, io6g"
+            "the machine has no graphics io9; io1 takes no menet; it takes io6, io6g"
         );
     }
 

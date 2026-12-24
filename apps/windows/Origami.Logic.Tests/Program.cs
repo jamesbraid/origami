@@ -118,16 +118,6 @@ Test("console line: picking the default clears the choice", () =>
     Eq("ioc3_a", ((MachineChange.SetConsole)MachineSettingsRules.SetConsoleTo(a)).Port); Eq(null, ((MachineChange.SetConsole)MachineSettingsRules.SetConsoleTo(l1)).Port);
 });
 
-Test("engines: one that cannot run the machine says why and cannot be picked", () =>
-{
-    string[] none = Array.Empty<string>(), why = { "Iris has no Impact board" }, how = { "Iris leaves out the L1" };
-    var no = new EngineChoice("iris", "Iris", false, why, how, none, none);
-    Eq(false, no.Selectable); Eq(why[0], no.Caption, "the reason, not the differences");
-    Eq(true, (no with { Current = true }).Selectable, "the one it is on");
-    var yes = no with { Problems = none };
-    Eq(true, yes.Selectable); Eq(how[0], yes.Caption);
-});
-
 Test("network: advice lines come with the command to copy, the log lines stay out", () =>
 {
     var lines = new[] { new ReportLine(LineKind.Result, "network: user"), new ReportLine(LineKind.Advice, "run rm x", "run rm x", "rm x"), new ReportLine(LineKind.Warning, "careful", "Warning: careful") };

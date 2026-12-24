@@ -4,8 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.origami_ffi.OrigamiEngineNote
-import uniffi.origami_ffi.OrigamiEngineOption
+import uniffi.origami_ffi.OrigamiEngineRow
 import uniffi.origami_ffi.OrigamiModuleKind
 import uniffi.origami_ffi.OrigamiModuleRow
 
@@ -18,21 +17,20 @@ class AndroidSettingsTest {
     }
 
     @Test fun anEngineThatCannotRunTheMachineSaysWhyAndCannotBePicked() {
-        val notes = { text: String -> listOf(OrigamiEngineNote("processor/0", text)) }
-        val iris = OrigamiEngineOption("iris", "Iris", false, notes("no such processor"), notes("no L1"), emptyList(), emptyList())
-        val qemu = iris.copy(engine = "qemu", name = "QEMU", current = true)
-        val able = iris.copy(problems = emptyList())
+        val iris = OrigamiEngineRow("iris", "Iris", false, false, listOf("no such processor"), emptyList(), emptyList())
+        val qemu = iris.copy(id = "qemu", name = "QEMU", current = true, selectable = true)
+        val able = iris.copy(selectable = true, notes = listOf("no L1"))
         assertEquals(listOf(
             SettingOption("iris", "Iris", false, "no such processor"),
             SettingOption("qemu", "QEMU", true, "no such processor"),
             SettingOption("iris", "Iris", true, "no L1"),
         ), engineChoices(listOf(iris, qemu, able)))
-        assertEquals(null, engineChoices(listOf(able.copy(differences = emptyList()))).single().detail)
+        assertEquals(null, engineChoices(listOf(able.copy(notes = emptyList()))).single().detail)
     }
 
     @Test fun aModuleKeepsItsTypeWhenItIsChanged() {
         val kinds = listOf(OrigamiModuleKind("c-brick", "C-brick", true), OrigamiModuleKind("i-brick", "I-brick", false))
-        val row = OrigamiModuleRow("001c04", "c-brick", "C-brick at 001c04", "", "4", false, "Remove 001c04")
+        val row = OrigamiModuleRow("001c04", "c-brick", "C-brick at 001c04", "", "4", false, "Remove 001c04", 4u, 2u)
         assertEquals(kinds.take(1), moduleKinds(kinds, row.entry()))
         assertEquals(kinds, moduleKinds(kinds, row.entry().copy(from = null)))
     }

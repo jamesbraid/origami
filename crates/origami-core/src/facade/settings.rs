@@ -83,6 +83,52 @@ pub struct DriveRow {
     pub caption: String,
 }
 
+/// What one engine makes of a machine, as its settings show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineRow {
+    pub id: String,
+    pub name: String,
+    /// Whether the machine is on it now.
+    pub current: bool,
+    /// Whether a person may pick it as it is.
+    pub selectable: bool,
+    /// Why it cannot run the machine, else what it leaves out or replaces.
+    pub notes: Vec<String>,
+    /// The parts to pass to [`start_on`](super::Machine::start_on) once the
+    /// person accepts the engine's own; empty where that is not needed or not enough.
+    pub stand_ins: Vec<Named>,
+    /// The drives to pass to [`fold_and_move`](super::Machine::fold_and_move)
+    /// once the person agrees; empty where that is not needed or not enough.
+    pub drives: Vec<Named>,
+}
+
+/// Something with an id, and the title a person knows it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub id: String,
+    pub title: String,
+}
+
+impl EngineRow {
+    pub(super) fn new(option: crate::EngineOption, drives: &[Named]) -> Self {
+        let part = |id: String| Named {
+            title: origami_machine::describe::part_name(&id),
+            id,
+        };
+        let folded = option.drives_to_fold();
+        let drives = drives.iter().filter(|drive| folded.contains(&drive.id));
+        Self {
+            name: super::engine_name(&option.engine),
+            current: option.remembered,
+            selectable: option.selectable(),
+            notes: option.notes(),
+            stand_ins: option.stand_ins_needed().into_iter().map(part).collect(),
+            drives: drives.cloned().collect(),
+            id: option.engine,
+        }
+    }
+}
+
 /// The rows for `file`'s drives. Blocking: it opens each image for its size
 /// and, when `read`, for the OS on it, which a running machine's disks must not get.
 pub(crate) fn drive_rows(

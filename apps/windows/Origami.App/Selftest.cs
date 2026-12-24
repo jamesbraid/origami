@@ -347,7 +347,9 @@ public static class Selftest
             var back = await Until(() => core.SettingsAsync(made).Result.ConsolePort == "ttyS0", 3000);
             Check("console line: picking the default line puts the choice back", fresh && back, $"file {core.SettingsAsync(made).Result.ConsolePort}");
         }
-        Check("modules: the page is left out for a machine of one box", MachineSettingsDialog.Current?.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "modules").Visibility == Visibility.Collapsed, "shown");
+        bool ModulesShown() => MachineSettingsDialog.Current?.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "modules").Visibility == Visibility.Visible;
+        await MachineSettingsDialog.ModulesOffered;
+        Check("modules: the page is left out for a machine the core says has none", await core.ModulePaneAsync(made) is null && !ModulesShown(), "shown");
         await GoPage("general");
         var onEngine = await Until(() => FindOpen<RadioButton>(w, "settings.engine.fake") is { IsChecked: true }, 3000);
         var moveRefused = false;
@@ -391,6 +393,41 @@ public static class Selftest
         string publicSubnet = "";
         try { await core.ApplyChangeAsync(made, new MachineChange.SetNetwork("user", "", null, "8.8.8.0/24")); } catch (Exception e) { publicSubnet = e.Message; }
         Check("network: a public subnet is refused with the core's sentence", publicSubnet.Length > 0 && core.SettingsAsync(made).Result.Network.Subnet == "10.42.0.0/24", publicSubnet);
+        // --- modules: a rack's are added, refused and removed on their page ---
+        var rack = await core.CreateMachineAsync("Selftest rack", "fakerack.1");
+        w.Reload();
+        w.SelectForTest(rack);
+        w.OpenSettingsForTest("modules");
+        await Until(() => MachineSettingsDialog.Current is not null, 3000);
+        await MachineSettingsDialog.ModulesOffered;
+        async Task<bool> AddModule(string at)
+        {
+            if (!await Until(() => FindOpen<Button>(w, "settings.module.add") is { IsEnabled: true }, 3000)) return false;
+            Press(FindOpen<Button>(w, "settings.module.add"));
+            if (!await Until(() => FindOpen<TextBox>(w, "settings.module.at") != null, 3000)) return false;
+            FindOpen<TextBox>(w, "settings.module.at")!.Text = at;
+            FindOpen<TextBox>(w, "settings.module.processors")!.Text = "1";
+            if (!await Until(() => FindOpen<Button>(w, "settings.module.done") is { IsEnabled: true }, 3000)) return false;
+            Press(FindOpen<Button>(w, "settings.module.done"));
+            return true;
+        }
+        int Places() => core.ModulePaneAsync(rack).Result?.Modules.Count ?? 0;
+        var added = ModulesShown() && await AddModule("001c07") && await Until(() => FindOpen<Button>(w, "settings.module.remove.001c07") != null, 3000);
+        Check("modules: one is added to a rack", added && Places() == 3, $"{Places()} modules");
+        await Capture(w, dir, "settings-modules");
+        var before = Places();
+        await AddModule("001c04");
+        var said = await Until(() => AllOpen<TextBlock>(w).Any(t => t.Text.Contains("there is a module at 001c04 already")), 3000);
+        Check("modules: a taken place is refused on the page", said && Places() == before, $"{Places()} modules");
+        Press(FindOpen<Button>(w, "settings.module.remove.001c07"));
+        var asked = await Until(() => FindOpen<Button>(w, "settings.confirm.yes") != null, 3000);
+        Check("modules: removing one asks first", asked && Places() == 3, $"{Places()} modules");
+        Press(FindOpen<Button>(w, "settings.confirm.yes"));
+        Check("modules: the answer removes it", await Until(() => Places() == 2, 3000), $"{Places()} modules");
+        FindOpen<ContentDialog>(w, null)?.Hide();
+        await Until(() => FindOpen<ContentDialog>(w, null) == null, 2000);
+        await core.RemoveAsync(rack);
+        w.Reload();
         if (selected != null) w.SelectForTest(selected);
 
         // --- disks: the real New Machine dialog with an empty disk, an image copied in and one used in place; the badge; the CD ---

@@ -505,9 +505,9 @@ RemoveDownload { name: "fuel" }: Alert {
         },
     ],
 }
-StandIns { engine: "Iris", parts: ["processor/0", "graphics/io3"] }: Alert {
+StandIns { engine: "Iris", parts: ["processor 0", "graphics io3"], moves: false }: Alert {
     title: "Start with stand-ins?",
-    body: "For this run IRIX sees Iris's own parts, not the ones this machine records: processor/0, graphics/io3.",
+    body: "For this run IRIX sees Iris's own parts, not the ones this machine records: processor 0, graphics io3.",
     buttons: [
         AlertButton {
             label: "Cancel",
@@ -519,9 +519,23 @@ StandIns { engine: "Iris", parts: ["processor/0", "graphics/io3"] }: Alert {
         },
     ],
 }
-FoldDrives { engine: "Iris", drives: ["system", "disk2"] }: Alert {
+StandIns { engine: "Iris", parts: ["processor 0"], moves: true }: Alert {
+    title: "Start with stand-ins?",
+    body: "IRIX sees Iris's own parts, not the ones this machine records: processor 0. If the machine starts, it moves to Iris and stays there.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Start",
+            role: Destructive,
+        },
+    ],
+}
+FoldDrives { engine: "Iris", drives: ["System disk", "Disk 2"] }: Alert {
     title: "Copy the disks and move to Iris?",
-    body: "What IRIX wrote is kept apart from the disk image, where Iris cannot read it. Origami copies both to a new image in the machine's folder, for: system, disk2. This takes a while and as much space as the disk. The old image is not changed.",
+    body: "What IRIX wrote is kept apart from the disk image, where Iris cannot read it. Origami copies both to a new image in the machine's folder, for: System disk, Disk 2. This takes a while and as much space as the disk. The old image is not changed.",
     buttons: [
         AlertButton {
             label: "Cancel",
@@ -529,6 +543,34 @@ FoldDrives { engine: "Iris", drives: ["system", "disk2"] }: Alert {
         },
         AlertButton {
             label: "Copy and move",
+            role: Destructive,
+        },
+    ],
+}
+RemoveModule { title: "001c04 c-brick (4 CPUs)", processors: 4, cables: 1 }: Alert {
+    title: "Remove 001c04 c-brick (4 CPUs)?",
+    body: "This also removes 4 CPUs and 1 cable. Cables do not come back if you add the module again. What its firmware remembers stays in the machine's folder for a module at the same place.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Remove",
+            role: Destructive,
+        },
+    ],
+}
+RemoveModule { title: "001r19 r-brick", processors: 0, cables: 0 }: Alert {
+    title: "Remove 001r19 r-brick?",
+    body: "What its firmware remembers stays in the machine's folder for a module at the same place.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Remove",
             role: Destructive,
         },
     ],

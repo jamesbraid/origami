@@ -566,6 +566,6 @@ final class InstallModel: ObservableObject {
     nonisolated static func say(_ e: Error) -> String { e is CoreError ? SettingsModel.say(e) : e.localizedDescription }
 }
 
-private extension Result {
+extension Result {
     var failure: Failure? { if case .failure(let e) = self { return e } else { return nil } }
 }

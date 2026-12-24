@@ -141,7 +141,6 @@ import uniffi.origami_ffi.OrigamiOsview
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiOffering
-import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiAlertKind
 import uniffi.origami_ffi.OrigamiDriveRow
 import uniffi.origami_ffi.OrigamiAlertText
@@ -159,7 +158,7 @@ import uniffi.origami_ffi.origamiMachineReady
 import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.origamiTransferLabel
 import uniffi.origami_ffi.origamiRequiresLocalProm
-import uniffi.origami_ffi.OrigamiEngineOption
+import uniffi.origami_ffi.OrigamiEngineRow
 import uniffi.origami_ffi.OrigamiModuleAction
 import uniffi.origami_ffi.OrigamiModulePane
 
@@ -178,11 +177,16 @@ private data class SettingsPage(
     val driveRows: List<OrigamiDriveRow>,
     /** The engine the machine is on, as a person knows it. */
     val engine: String,
-    /** What each engine makes of the machine; empty while it runs or if they could not be asked. */
-    val engines: List<OrigamiEngineOption>,
-    /** Null where the machine's modules cannot be changed. */
+    /** What each engine makes of the machine; empty while it runs, and with why where they could not be asked. */
+    val engines: List<OrigamiEngineRow>,
+    val enginesProblem: String?,
+    /** Null where the machine's modules cannot be changed, and with why where they could not be read. */
     val modules: OrigamiModulePane?,
+    val modulesProblem: String?,
 )
+
+/** A start on an engine the person chose, with its own [standIns] in place of the machine's parts. */
+private class StartOn(val key: String, val engine: String, val standIns: Array<String>)
 
 private val cleanedMediaStages = AtomicBoolean(false)
 
@@ -467,7 +471,7 @@ class MainActivity : ComponentActivity() {
     private var guestReturn: GuestReturn? = null
     private var settingsPage by mutableStateOf<SettingsPage?>(null)
     /** The machine to start with stand-ins, and the engine, while the notices before a start are up. */
-    private var startOn: Pair<String, OrigamiEngineOption>? = null
+    private var startOn: StartOn? = null
     private var settingsBusy by mutableStateOf(false)
     private var upgradeKey by mutableStateOf<String?>(null)
     private var removeBusy by mutableStateOf(false)
@@ -1197,6 +1201,8 @@ class MainActivity : ComponentActivity() {
                             is MachineImportResult.Failed -> {
                                 if (status.kind == MachineTransferKind.EXTERNAL_STAGE) externalStageInFlight = false
                                 val checkingDisks = status.kind == MachineTransferKind.DISK_CHECK
+                                // The copies may be in use although the move was refused.
+                                diskAddKey?.takeIf { it == settingsKey }?.let(::loadSettings)
                                 cdTransferKey = null
                                 diskRepairKey = null
                                 diskAddKey = null
@@ -1680,15 +1686,17 @@ class MainActivity : ComponentActivity() {
                     android.util.Log.w("Origami", "Could not read the drive titles", failure)
                     emptyList()
                 }
+                fun problem(result: Result<*>) = result.exceptionOrNull()?.let {
+                    failureText(it, OrigamiAndroidError.COULD_NOT_LOAD_MACHINE_SETTINGS)
+                }
                 val stopped = view.state == OrigamiMachineState.NOT_RUNNING || view.state == OrigamiMachineState.EXITED
+                val engines = runCatching { if (stopped) machine.engineRows() else emptyList() }
+                val modulePane = runCatching { modules ?: machine.modulePane() }
                 SettingsPage(key, view.name, settingsModelLabel(machines, key, view.product), settings,
                     runCatching { machine.bootConsole() }.getOrNull(),
                     settings.memoryChoices, rows,
                     core.engines().firstOrNull { it.id == view.engine }?.name ?: view.engine,
-                    if (!stopped) emptyList() else runCatching { machine.engineOptions(emptyList()) }
-                        .onFailure { android.util.Log.w("Origami", "Could not ask the engines", it) }.getOrDefault(emptyList()),
-                    modules ?: runCatching { machine.modulePane() }
-                        .onFailure { android.util.Log.w("Origami", "Could not read the modules", it) }.getOrNull())
+                    engines.getOrDefault(emptyList()), problem(engines), modulePane.getOrNull(), problem(modulePane))
             }
             runOnUiThread {
                 if (!isDestroyed && settingsKey == key) {
@@ -1717,10 +1725,16 @@ class MainActivity : ComponentActivity() {
         }) { core ->
             core.openMachine(key).use(edit)
             runOnUiThread {
-                settingsBusy = false
-                if (!isDestroyed && settingsKey == key) reload()
+                // The page stays locked until it is read again.
+                if (!isDestroyed && settingsKey == key) reload() else settingsBusy = false
             }
         }
+    }
+
+    private fun copyAndMove(key: String, to: OrigamiEngineRow) {
+        if (importing || !machineImport.startDiskCopy(key, to.id, to.drives.map { it.id })) return
+        diskAddKey = key
+        transferVisible = true
     }
 
     private fun addSharedFolder(key: String, name: String) {
@@ -1809,8 +1823,8 @@ class MainActivity : ComponentActivity() {
     private fun requestStartFromLibrary(key: String) = requestStartOn(key, null)
 
     /** A null [engine] starts the machine on its own; another start in between forgets the choice. */
-    private fun requestStartOn(key: String, engine: OrigamiEngineOption?) {
-        startOn = engine?.let { key to it }
+    private fun requestStartOn(key: String, engine: OrigamiEngineRow?) {
+        startOn = engine?.let { on -> StartOn(key, on.id, on.standIns.map { it.id }.toTypedArray()) }
         if (session == null) return
         val row = machines.firstOrNull { it.key == key } ?: return
         if ((row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED) &&
@@ -1895,9 +1909,9 @@ class MainActivity : ComponentActivity() {
         startForegroundService(Intent(this, SessionService::class.java).apply {
             action = SessionService.ACTION_START
             putExtra(SessionService.EXTRA_MACHINE, key)
-            startOn?.takeIf { it.first == key }?.second?.let { on ->
+            startOn?.takeIf { it.key == key }?.let { on ->
                 putExtra(SessionService.EXTRA_ENGINE, on.engine)
-                putExtra(SessionService.EXTRA_STAND_INS, on.standInsNeeded.toTypedArray())
+                putExtra(SessionService.EXTRA_STAND_INS, on.standIns)
             }
         })
         startOn = null
@@ -2536,14 +2550,14 @@ class MainActivity : ComponentActivity() {
                             onAllowLocalNetwork = ::allowLocalNetwork,
                             memoryChoices = page.memoryOptions,
                             driveRows = page.driveRows,
-                            engine = page.engine, engines = page.engines,
+                            engine = page.engine, engines = page.engines, enginesProblem = page.enginesProblem,
                             onEngine = { engine -> editSettings(page.key) { it.setEngine(engine) } },
-                            onFoldAndMove = { to -> editSettings(page.key) { it.foldAndMove(to.engine, to.drivesToFold) } },
+                            onFoldAndMove = { to -> copyAndMove(page.key, to) },
                             onStartWithStandIns = { engine ->
                                 closeDetail()
                                 requestStartOn(page.key, engine)
                             },
-                            modules = page.modules, onModules = { changeModules(page.key, it) },
+                            modules = page.modules, modulesProblem = page.modulesProblem, onModules = { changeModules(page.key, it) },
                         )
                     }
                 }
@@ -3161,6 +3175,7 @@ class MainActivity : ComponentActivity() {
         localNetworkResume = localNetworkStart != null && savedInstanceState?.getBoolean("local-network-resume") == true
         localNetworkAfterNotification = localNetworkResume && savedInstanceState?.getBoolean("local-network-after-notification") == true
         openOnStart = savedInstanceState?.getString("starting-machine")
+        startOn = savedInstanceState?.getStringArray("start-on")?.let { StartOn(it[0], it[1], it.copyOfRange(2, it.size)) }
         startingOverlayKey = savedInstanceState?.getString("starting-overlay-machine") ?: openOnStart
         startingProduct = savedInstanceState?.getString("starting-overlay-product")
         startingObserved = savedInstanceState?.getBoolean("starting-observed") == true
@@ -3424,6 +3439,7 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean("local-network-resume", localNetworkResume)
         outState.putBoolean("local-network-after-notification", localNetworkAfterNotification)
         outState.putString("starting-machine", openOnStart)
+        startOn?.let { outState.putStringArray("start-on", arrayOf(it.key, it.engine, *it.standIns)) }
         outState.putString("starting-overlay-machine", startingOverlayKey)
         outState.putString("starting-overlay-product", startingProduct)
         outState.putBoolean("starting-observed", startingObserved)

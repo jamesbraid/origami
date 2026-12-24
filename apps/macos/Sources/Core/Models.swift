@@ -59,7 +59,7 @@ final class MachineModel: ObservableObject, Identifiable {
     /// The capture hint shows until this moment.
     @Published private(set) var hudUntil: Date?
     @Published private(set) var failure: String?
-    /// Why the last start failed, in the core's words, until the next start.
+    /// Why the last start or move to another engine failed, in the core's words, until the next start.
     @Published private(set) var startError: OrigamiErrorInfo?
     /// Why the core would refuse a start now, as of the last listing or refresh; nil when it would not.
     @Published private(set) var startProblem: OrigamiStartProblem?
@@ -198,6 +198,7 @@ final class MachineModel: ObservableObject, Identifiable {
             picture = (Int(head.width), Int(head.height))
         }
         if let e = view.startError, startError != e { startError = e }
+        else if view.startError == nil, startError?.kind == .notMoved { startError = nil }
         let full = view.problem == .diskWriteNoSpace ? view.lastError : nil
         if diskFull != full { diskFull = full }
         let up = view.state == .running || view.state == .paused

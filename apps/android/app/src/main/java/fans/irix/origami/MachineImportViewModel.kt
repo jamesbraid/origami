@@ -193,6 +193,7 @@ internal sealed interface MachineImportSource {
     data class DiskRepair(val key: String, val drive: String, val uri: Uri) : MachineImportSource
     data class DiskAdd(val key: String, val target: OrigamiScsiAddress, val uri: Uri) : MachineImportSource
     data class FirmwareRepair(val key: String, val prom: Uri, val ioProm: Uri?) : MachineImportSource
+    data class DiskCopy(val key: String, val engine: String, val drives: List<String>) : MachineImportSource
 }
 
 internal fun MachineImportSource.kind(): MachineTransferKind = when (this) {
@@ -205,7 +206,7 @@ internal fun MachineImportSource.kind(): MachineTransferKind = when (this) {
     is MachineImportSource.Cd -> MachineTransferKind.CD
     is MachineImportSource.DiskCheck -> MachineTransferKind.DISK_CHECK
     is MachineImportSource.DiskRepair -> MachineTransferKind.DISK_REPAIR
-    is MachineImportSource.DiskAdd -> MachineTransferKind.DISK_ADD
+    is MachineImportSource.DiskAdd, is MachineImportSource.DiskCopy -> MachineTransferKind.DISK_ADD
     is MachineImportSource.FirmwareRepair -> MachineTransferKind.FIRMWARE_REPAIR
 }
 
@@ -244,6 +245,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
         is MachineImportSource.DiskCheck -> OrigamiTransferLabel.CHECKING_DOWNLOADED_DISKS
         is MachineImportSource.DiskRepair -> OrigamiTransferLabel.REPAIRING_DISK
         is MachineImportSource.DiskAdd -> OrigamiTransferLabel.ADDING_DISK
+        is MachineImportSource.DiskCopy -> OrigamiTransferLabel.COPYING_THE_DISKS
         is MachineImportSource.FirmwareRepair -> OrigamiTransferLabel.REPAIRING_FIRMWARE
         else -> OrigamiTransferLabel.CREATING_MACHINE
     }
@@ -264,6 +266,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
     fun activeDiskRepairKey(): String? = if (status.value.active) (transferSource as? MachineImportSource.DiskRepair)?.key else null
     fun activeDiskAddKey(): String? = if (!status.value.active) null else when (val source = transferSource) {
         is MachineImportSource.DiskAdd -> source.key
+        is MachineImportSource.DiskCopy -> source.key
         is MachineImportSource.ExternalDisk -> source.key
         else -> null
     }
@@ -333,6 +336,10 @@ internal class MachineImportViewModel private constructor(private val app: Appli
     fun startDiskAdd(key: String, target: OrigamiScsiAddress, uri: Uri) =
         start("", "", "", MachineImportSource.DiskAdd(key, target, uri))
 
+    /** Copies [drives] with what the guest wrote apart from them, and moves the machine to [engine]. */
+    fun startDiskCopy(key: String, engine: String, drives: List<String>) =
+        start("", "", "", MachineImportSource.DiskCopy(key, engine, drives))
+
     fun startFirmwareRepair(key: String, prom: Uri, ioProm: Uri? = null): Boolean =
         start("", "", "", MachineImportSource.FirmwareRepair(key, prom, ioProm))
 
@@ -353,7 +360,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
             is MachineImportSource.Archive -> listOf(source.tree)
             is MachineImportSource.Export -> listOf(source.tree)
             is MachineImportSource.Cd -> listOf(source.uri)
-            is MachineImportSource.DiskCheck -> emptyList()
+            is MachineImportSource.DiskCheck, is MachineImportSource.DiskCopy -> emptyList()
             is MachineImportSource.DiskRepair -> listOf(source.uri)
             is MachineImportSource.DiskAdd -> listOf(source.uri)
             is MachineImportSource.FirmwareRepair -> listOfNotNull(source.prom, source.ioProm)
@@ -454,6 +461,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
         is MachineImportSource.Cd, is MachineImportSource.ExternalCd -> OrigamiAndroidError.COULD_NOT_CHANGE_THE_CD
         is MachineImportSource.DiskCheck, is MachineImportSource.DiskRepair, is MachineImportSource.DiskAdd,
         is MachineImportSource.ExternalStage, is MachineImportSource.ExternalDisk, is MachineImportSource.FirmwareRepair -> OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE
+        is MachineImportSource.DiskCopy -> OrigamiAndroidError.COULD_NOT_SAVE_MACHINE_SETTINGS
         else -> OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE
     }), (this as? CreateInputException)?.field)
 
@@ -679,7 +687,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         }
                         null
                     }
-                    is MachineImportSource.DiskCheck -> null
+                    is MachineImportSource.DiskCheck, is MachineImportSource.DiskCopy -> null
                     is MachineImportSource.Export -> {
                         knownDiskProgress = 0f
                         val parent = stage.parentFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
@@ -726,6 +734,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         start = {
                             when (input) {
                                 is MachineImportSource.DiskCheck -> core.checkCachedDisks(input.thorough)
+                                is MachineImportSource.DiskCopy -> core.openMachine(input.key).use { it.foldAndMove(input.engine, input.drives) }
                                 is MachineImportSource.ExternalCd -> core.openMachine(input.key).use { machine ->
                                     insertCd(machine, input.file, input.drive)
                                 }
@@ -772,7 +781,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
         private fun waitForCreate(started: OrigamiOperation) {
             val result = try {
                 val status = started.wait(null)
-                val key = if (status == OrigamiOperationState.Succeeded && source !is MachineImportSource.Export && source !is MachineImportSource.Cd && source !is MachineImportSource.DiskCheck && source !is MachineImportSource.DiskRepair && source !is MachineImportSource.DiskAdd && source !is MachineImportSource.ExternalCd && source !is MachineImportSource.ExternalDisk) {
+                val key = if (status == OrigamiOperationState.Succeeded && source !is MachineImportSource.Export && source !is MachineImportSource.Cd && source !is MachineImportSource.DiskCheck && source !is MachineImportSource.DiskRepair && source !is MachineImportSource.DiskAdd && source !is MachineImportSource.DiskCopy && source !is MachineImportSource.ExternalCd && source !is MachineImportSource.ExternalDisk) {
                     started.resultMachine() ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE))
                 } else null
                 cancellation.signal.setOnCancelListener(null)
@@ -785,6 +794,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         is MachineImportSource.Cd -> MachineImportResult.CdImported(input.key)
                         is MachineImportSource.DiskRepair -> MachineImportResult.DiskRepaired(input.key)
                         is MachineImportSource.DiskAdd -> MachineImportResult.DiskAdded(input.key)
+                        is MachineImportSource.DiskCopy -> MachineImportResult.DiskAdded(input.key)
                         is MachineImportSource.ExternalCd -> MachineImportResult.CdImported(input.key)
                         is MachineImportSource.ExternalDisk -> MachineImportResult.DiskAdded(input.key)
                         is MachineImportSource.Export -> {

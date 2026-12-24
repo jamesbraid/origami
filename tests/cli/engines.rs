@@ -29,7 +29,7 @@ fn a_machine_on_an_engine_this_origami_lacks_stays_there() {
         &["config", "set", "-m", path, "--engine", "qemu"],
     ] {
         let error = fail(root, command);
-        assert!(error.contains("last ran on iris"), "{error}");
+        assert!(error.contains("last ran on Iris"), "{error}");
     }
     assert_eq!(engine(&dir), "iris");
 }
@@ -42,11 +42,11 @@ fn config_set_moves_a_machine_to_another_engine() {
     let dir = on_iris(root);
     let path = dir.to_str().unwrap();
     let info = ok(root, &["info", "-m", path]);
-    assert!(info.contains("qemu can run it"), "{info}");
+    assert!(info.contains("QEMU (Origami) can run it"), "{info}");
     let said = ok(root, &["config", "set", "-m", path, "--engine", "qemu"]);
-    assert!(said.starts_with("runs on qemu\n"), "{said}");
+    assert!(said.starts_with("runs on QEMU (Origami)\n"), "{said}");
     assert_eq!(engine(&dir), "qemu");
-    assert!(ok(root, &["info", "-m", path]).contains("runs on qemu"));
+    assert!(ok(root, &["info", "-m", path]).contains("runs on QEMU (Origami)"));
 }
 
 #[cfg(feature = "iris")]
@@ -91,7 +91,7 @@ fn what_qemu_says_it_would_not_build_is_refused() {
         .unwrap();
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.contains("qemu cannot run it: no such board"),
+        error.contains("QEMU (Origami) cannot run it: no such board"),
         "{error}"
     );
     assert_eq!(engine(&dir), "iris");
@@ -104,6 +104,16 @@ fn a_stand_in_is_taken_only_for_a_part_the_machine_records() {
     let dir = support::create(root, "machine", "octane2-vpro", &["--graphics", "none"]);
     let run = ["run", "-m", dir.to_str().unwrap(), "--stand-in", "memory/0"];
     assert!(fail(root, &run).contains("needs no stand-in"));
+
+    let path = dir.join("machine.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let part = "\n[[part]]\nat = \"processor/0\"\nrevision = \"2.6\"\n";
+    std::fs::write(&path, text + part).unwrap();
+    let error = fail(root, &["run", "-m", dir.to_str().unwrap()]);
+    assert!(
+        error.contains("`origami run --stand-in processor/0`"),
+        "{error}"
+    );
 }
 
 /// A machine QEMU made runs in the real iris, which hands the clock back.
@@ -124,7 +134,7 @@ fn a_qemu_octane2_runs_on_iris_and_keeps_its_clock() {
     let kept = dir.join("state/nvram0-clock.raw");
     std::fs::write(&kept, &clock).unwrap();
     let info = ok(root, &["info", "-m", path]);
-    assert!(info.contains("iris can run it"), "{info}");
+    assert!(info.contains("Iris can run it"), "{info}");
 
     let _guard = Running::new(root, &dir);
     ok(

@@ -30,17 +30,15 @@ fn an_engine_is_offered_and_started_on_and_a_stand_in_named() {
     let part = "\n[[part]]\nat = \"processor/0\"\nrevision = \"2.6\"\n";
     std::fs::write(&path, text + part).unwrap();
 
-    let options = machine.engine_options(vec![]).unwrap();
-    let [option] = &options[..] else {
-        panic!("{options:?}");
+    let rows = machine.engine_rows().unwrap();
+    let [row] = &rows[..] else {
+        panic!("{rows:?}");
     };
-    assert!(option.engine == "fake" && option.current);
-    assert_eq!(option.problems[0].part, "processor/0");
+    assert!(row.id == "fake" && row.current && row.selectable);
+    assert_eq!(row.stand_ins[0].title, "processor 0");
     assert!(machine.set_engine("fake".into()).is_err());
-    let accepted = option.stand_ins_needed.clone();
+    let accepted = vec![row.stand_ins[0].id.clone()];
     assert_eq!(accepted, ["processor/0"]);
-    let options = machine.engine_options(accepted.clone()).unwrap();
-    assert!(options[0].problems.is_empty());
 
     let start = |stand_ins| {
         let operation = machine.start_on(Some("fake".into()), stand_ins).unwrap();

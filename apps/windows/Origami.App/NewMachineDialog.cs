@@ -77,7 +77,7 @@ public static class NewMachineDialog
         }
         // Only for a model whose PROM nobody can download.
         string? prom = null;
-        var promFile = new TextBox { Header = Labels.NewMachine.BootProm, IsReadOnly = true, Width = 290 };
+        var promFile = new TextBox { Header = Ui.T(OrigamiUiString.BootProm), IsReadOnly = true, Width = 290 };
         var promChoose = new Button { Content = Ui.T(OrigamiUiString.ChooseFile), VerticalAlignment = VerticalAlignment.Bottom };
         var promRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Visibility = Visibility.Collapsed, Children = { promFile, promChoose } };
         AutomationProperties.SetAutomationId(promFile, "new.prom");

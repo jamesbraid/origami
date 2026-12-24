@@ -51,6 +51,7 @@ fn alert_slot(k: &AlertKind) -> usize {
         AlertKind::RemoveDownload { .. } => 8,
         AlertKind::StandIns { .. } => 9,
         AlertKind::FoldDrives { .. } => 10,
+        AlertKind::RemoveModule { .. } => 11,
     }
 }
 
@@ -547,11 +548,27 @@ fn platform(p: Platform) -> String {
         AlertKind::RemoveDownload { name: name() },
         AlertKind::StandIns {
             engine: "Iris".into(),
-            parts: vec!["processor/0".into(), "graphics/io3".into()],
+            parts: vec!["processor 0".into(), "graphics io3".into()],
+            moves: false,
+        },
+        AlertKind::StandIns {
+            engine: "Iris".into(),
+            parts: vec!["processor 0".into()],
+            moves: true,
         },
         AlertKind::FoldDrives {
             engine: "Iris".into(),
-            drives: vec!["system".into(), "disk2".into()],
+            drives: vec!["System disk".into(), "Disk 2".into()],
+        },
+        AlertKind::RemoveModule {
+            title: "001c04 c-brick (4 CPUs)".into(),
+            processors: 4,
+            cables: 1,
+        },
+        AlertKind::RemoveModule {
+            title: "001r19 r-brick".into(),
+            processors: 0,
+            cables: 0,
         },
     ];
     for disk_left in [
@@ -564,7 +581,7 @@ fn platform(p: Platform) -> String {
             disk_left,
         });
     }
-    covers(&kinds, alert_slot, 11);
+    covers(&kinds, alert_slot, 12);
     for kind in &kinds {
         w.item(&format!("{kind:?}"), alert(kind, p));
     }

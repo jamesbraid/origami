@@ -1296,8 +1296,10 @@ def settings():
 
 
 def modules():
-    """The bricks of an Origin 3200 are added, moved and taken out in Settings. Needs a QEMU that lists modules."""
+    """The bricks of an Origin 3200 are added, moved and taken out in Settings."""
     create_machine("o3200", "origin3200")
+    if "no modules to list" in sh(origami, "config", "modules", "-m", os.path.join(lib, "o3200")).stdout:
+        return skip("modules", "this QEMU lists none")
     a = App()
     read = lambda: open(os.path.join(lib, "o3200", "machine.toml")).read()
     row = lambda at: a.req("widget module.row." + at).get("found")
@@ -1331,7 +1333,12 @@ def modules():
         said = a.wait("the refusal", lambda: any("cable" in text or "itself" in text for text in texts()), 60, 0.5)
         check("a cable from a port to itself is refused on its module's row", said and "[[cable]]" not in read(), texts())
         shot("modules-refused")
+        a.req("alerts on")
         act("module.remove.001i17")
+        asked = a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
+        check("taking a brick out asks first", "001i17" in json.dumps(asked) and "001i17" in read(), asked)
+        shot("modules-remove")
+        a.req("activate alert.dialog 1")
         gone = a.wait("the file", lambda: "001i17" not in read(), 60, 0.5)
         check("and taken out", gone and row("001i14"), read())
     finally:

@@ -99,7 +99,7 @@ pub use osview::{Osview, OsviewBar, OsviewKey, OsviewSegment, CAPTION as OSVIEW_
 pub use ready::{CachedDisk, ReadyDisk};
 pub use settings::{
     check_share_name, startup_value, suggest_share_name, ConsolePortSetting, DriveRow,
-    DriveSetting, MachineSettings, PipeSetting, ShareSetting,
+    DriveSetting, EngineRow, MachineSettings, Named, PipeSetting, ShareSetting,
 };
 pub use shown::{
     file_manager, in_own_window, library_line, library_line_for, machine_card, row,

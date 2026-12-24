@@ -105,6 +105,10 @@ impl Report {
         self.push(Kind::Result, text);
     }
 
+    pub fn note(&mut self, text: impl Into<String>) {
+        self.push(Kind::Note, text);
+    }
+
     pub fn detail(&mut self, text: impl Into<String>) {
         self.push(Kind::Detail, text);
     }

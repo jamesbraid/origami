@@ -1,5 +1,6 @@
 mod cli;
 mod disk;
+mod engines;
 mod guest_interact;
 mod mcp;
 mod vnc;
@@ -92,21 +93,6 @@ fn emit(report: &Report, json_out: bool) {
             Stream::Err => eprintln!("{text}"),
         }
     }
-}
-
-fn engine_json(option: &origami_core::EngineOption) -> Value {
-    let problems = option.problems.iter();
-    let differences = option.differences.iter();
-    json!({
-        "engine": option.engine,
-        "current": option.remembered,
-        "problems": problems
-            .map(|p| json!({"code": p.code, "part": p.part, "message": p.message}))
-            .collect::<Vec<_>>(),
-        "differences": differences
-            .map(|d| json!({"part": d.part, "message": d.message}))
-            .collect::<Vec<_>>(),
-    })
 }
 
 fn emit_json(value: &Value) {
@@ -1029,12 +1015,12 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 emit_json(&json!({
                     "dir": target.dir.display().to_string(),
                     "config": report,
-                    "engines": options.iter().map(engine_json).collect::<Vec<_>>(),
+                    "engines": options.iter().map(engines::json).collect::<Vec<_>>(),
                     "status": status,
                 }));
             } else {
                 emit(&report, false);
-                emit(&origami_core::engine_report(&options), false);
+                emit(&engines::report(&options), false);
                 if let Some(summary) = status["summary"].as_str() {
                     println!("status: {summary}");
                 }
@@ -1068,7 +1054,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 } else {
                     origami_core::put_on_engine
                 };
-                let put = chosen.insert(put(&all, dir, wanted, &args.stand_ins)?);
+                let put = put(&all, dir, wanted, &args.stand_ins).map_err(engines::with_hints)?;
+                let put = chosen.insert(put);
                 for difference in &put.differences {
                     eprintln!("note: {}", difference.message);
                 }
@@ -1512,9 +1499,11 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         if choice.as_str() != current {
                             let all = engines.all();
                             let wanted = Some(choice.as_str());
-                            let put = origami_core::put_on_engine(&all, dir, wanted, &[])?;
+                            let put = origami_core::put_on_engine(&all, dir, wanted, &[])
+                                .map_err(engines::with_hints)?;
                             let put = chosen.insert(put);
-                            report.result(format!("runs on {}", choice.as_str()));
+                            let name = origami_core::facade::engine_name(choice.as_str());
+                            report.result(format!("runs on {name}"));
                             for difference in &put.differences {
                                 report.detail(difference.message.clone());
                             }

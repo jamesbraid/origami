@@ -45,7 +45,8 @@ impl Held {
     }
 
     /// Write the new image and return its path in the machine's folder.
-    pub fn fold(&self) -> Result<String> {
+    /// `copied` hears the bytes copied and the size, and can stop it.
+    pub fn fold(&self, copied: &dyn Fn(u64, u64) -> Result<()>) -> Result<String> {
         let base = self.dir.resolve(&self.drive.image);
         let source = self.source(&base)?;
         let before = [stamp(&base)?, stamp(source.writes())?];
@@ -56,14 +57,14 @@ impl Held {
             self.drive.bus, self.drive.target
         ));
         remove_if_there(&partial)?;
-        let copied = source.write_to(&base, &partial).and_then(|()| {
+        let written = source.write_to(&base, &partial, copied).and_then(|()| {
             if before != [stamp(&base)?, stamp(source.writes())?] {
                 let message = "changed while it was read; stop whatever else uses it";
                 return Err(format!("{} {message}", base.display()).into());
             }
             Ok(())
         });
-        if let Err(error) = copied {
+        if let Err(error) = written {
             let _ = fs::remove_file(&partial);
             return Err(error);
         }
@@ -195,7 +196,12 @@ impl Source {
         path
     }
 
-    fn write_to(&self, base: &Path, new: &Path) -> Result<()> {
+    fn write_to(
+        &self,
+        base: &Path,
+        new: &Path,
+        copied: &dyn Fn(u64, u64) -> Result<()>,
+    ) -> Result<()> {
         let (from, size) = match self {
             Self::Image(path) => image::open(path)?,
             Self::Chd(diff) => image::open_with_diff(base, diff)?,
@@ -213,6 +219,7 @@ impl Source {
                 to.write_all(block)?;
             }
             at += block.len() as u64;
+            copied(at, size)?;
         }
         if let Self::Sectors(overlay) = self {
             copy_sectors(overlay, &mut to, size)?;
@@ -294,10 +301,11 @@ mod tests {
         let list = [1u64, 1, 2, 9].map(u64::to_le_bytes).concat();
         let new = dir.path().join("new.raw");
         let source = Source::Sectors(overlay);
-        assert!(source.write_to(&base, &new).is_err(), "no list");
+        let write = || source.write_to(&base, &new, &|_, _| Ok(()));
+        assert!(write().is_err(), "no list");
         fs::remove_file(&new).unwrap();
         fs::write(dir.path().join("disk.raw.overlay.dirty"), list).unwrap();
-        source.write_to(&base, &new).unwrap();
+        write().unwrap();
         let want = [[b'B'; 512], [b'N'; 512], [b'N'; 512]].concat();
         assert_eq!(fs::read(new).unwrap(), want);
     }

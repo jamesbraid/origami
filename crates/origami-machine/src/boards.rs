@@ -34,7 +34,7 @@ impl Description {
             )
         })?;
         if product.device.is_some() && slot.placement.is_empty() {
-            let engine = &self.engine;
+            let engine = self.engine_name();
             return Err(format!(
                 "{engine} does not say how a board goes in {}",
                 slot.name

@@ -63,7 +63,7 @@ import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
 import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiDriveRow
-import uniffi.origami_ffi.OrigamiEngineOption
+import uniffi.origami_ffi.OrigamiEngineRow
 import uniffi.origami_ffi.OrigamiEmptyKind
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiModuleAction
@@ -88,10 +88,8 @@ internal data class AndroidSettingsAccess(val locked: Boolean, val busy: Boolean
 }
 
 /** The engines to choose from, with why each one that cannot run the machine cannot. */
-internal fun engineChoices(engines: List<OrigamiEngineOption>) = engines.map { engine ->
-    val able = engine.problems.isEmpty()
-    val notes = if (able) engine.differences else engine.problems
-    SettingOption(engine.engine, engine.name, able || engine.current, notes.joinToString("\n") { it.message }.ifEmpty { null })
+internal fun engineChoices(engines: List<OrigamiEngineRow>) = engines.map { engine ->
+    SettingOption(engine.id, engine.name, engine.selectable, engine.notes.joinToString("\n").ifEmpty { null })
 }
 
 private enum class MachineSettingsPane {
@@ -153,17 +151,19 @@ internal fun AndroidMachineSettings(
     canPowerOff: Boolean = locked,
     initialPane: Int? = null,
     engine: String? = null,
-    engines: List<OrigamiEngineOption> = emptyList(),
+    engines: List<OrigamiEngineRow> = emptyList(),
+    enginesProblem: String? = null,
     onEngine: (String) -> Unit = {},
-    onStartWithStandIns: (OrigamiEngineOption) -> Unit = {},
-    onFoldAndMove: (OrigamiEngineOption) -> Unit = {},
+    onStartWithStandIns: (OrigamiEngineRow) -> Unit = {},
+    onFoldAndMove: (OrigamiEngineRow) -> Unit = {},
     modules: OrigamiModulePane? = null,
+    modulesProblem: String? = null,
     onModules: (OrigamiModuleAction) -> Unit = {},
 ) {
-    val panes = MachineSettingsPane.entries.filter { it != MachineSettingsPane.MODULES || modules != null }
+    val panes = MachineSettingsPane.entries.filter { it != MachineSettingsPane.MODULES || modules != null || modulesProblem != null }
     val access = AndroidSettingsAccess(locked, busy)
-    var standIns by remember(name, engines) { mutableStateOf<OrigamiEngineOption?>(null) }
-    var fold by remember(name, engines) { mutableStateOf<OrigamiEngineOption?>(null) }
+    var standIns by remember(name, engines) { mutableStateOf<OrigamiEngineRow?>(null) }
+    var fold by remember(name, engines) { mutableStateOf<OrigamiEngineRow?>(null) }
     var detach by rememberSaveable(name) { mutableStateOf<String?>(null) }
     var addShare by rememberSaveable(name) { mutableStateOf(false) }
     LaunchedEffect(access.hardware) {
@@ -202,14 +202,15 @@ internal fun AndroidMachineSettings(
                     if (engines.isEmpty()) SettingValue(settingText(OrigamiUiString.ENGINE), it)
                     else SettingChoice(settingText(OrigamiUiString.ENGINE), it, engineChoices(engines), access.hardware, onEngine)
                 }
-                engines.filter { it.standInsNeeded.isNotEmpty() }.forEach { needs ->
-                    SettingValue(needs.name, needs.problems.joinToString("\n") { it.message }, trailing = {
+                enginesProblem?.let { Refusal(it) }
+                engines.filter { it.standIns.isNotEmpty() }.forEach { needs ->
+                    SettingValue(needs.name, needs.notes.joinToString("\n"), trailing = {
                         TextButton(onClick = { standIns = needs }, enabled = access.hardware) {
                             Text(settingText(OrigamiUiString.START_WITH_STAND_INS))
                         }
                     })
                 }
-                engines.filter { it.drivesToFold.isNotEmpty() }.forEach { needs ->
+                engines.filter { it.drives.isNotEmpty() }.forEach { needs ->
                     SettingValue(needs.name, trailing = {
                         TextButton(onClick = { fold = needs }, enabled = access.hardware) {
                             Text(settingText(OrigamiUiString.COPY_THE_DISKS_AND_MOVE))
@@ -240,7 +241,10 @@ internal fun AndroidMachineSettings(
                         Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
                     }
             }
-            MachineSettingsPane.MODULES -> modules?.let { ModulesPane(it, access.hardware, onModules) }
+            MachineSettingsPane.MODULES -> {
+                modulesProblem?.let { Refusal(it) }
+                modules?.let { ModulesPane(it, access.hardware, onModules) }
+            }
             MachineSettingsPane.GRAPHICS -> {
                 settings.hostGpu?.let { on ->
                     PreferenceSwitch(
@@ -375,13 +379,13 @@ internal fun AndroidMachineSettings(
         }
     }
     standIns?.takeIf { access.hardware }?.let { needs ->
-        CoreAlertDialog(OrigamiAlertKind.StandIns(needs.name, needs.standInsNeeded), onDismiss = { standIns = null }, onConfirm = {
+        CoreAlertDialog(OrigamiAlertKind.StandIns(needs.name, needs.standIns.map { it.title }, !needs.current), onDismiss = { standIns = null }, onConfirm = {
             standIns = null
             onStartWithStandIns(needs)
         })
     }
     fold?.takeIf { access.hardware }?.let { needs ->
-        CoreAlertDialog(OrigamiAlertKind.FoldDrives(needs.name, needs.drivesToFold), onDismiss = { fold = null }, onConfirm = {
+        CoreAlertDialog(OrigamiAlertKind.FoldDrives(needs.name, needs.drives.map { it.title }), onDismiss = { fold = null }, onConfirm = {
             fold = null
             onFoldAndMove(needs)
         })

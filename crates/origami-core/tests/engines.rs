@@ -1,5 +1,6 @@
 //! Which engine runs a machine, and moving one between two fake engines.
 
+use origami_core::facade;
 use origami_core::{create_product, engine_options, put_on_engine};
 use origami_core::{EngineOption, MachineSpec, ProductRequest};
 use origami_engine::fake::FakeEngine;
@@ -9,6 +10,7 @@ use origami_machine::settings::PropertyUse;
 use origami_machine::{read_machine, write_machine, Build, Drive, MachineFile, MachineInit, Part};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -226,7 +228,7 @@ fn fold(f: &Fixture) -> origami_machine::Result<origami_core::Report> {
 fn a_folded_disk_goes_to_the_other_engine_with_the_guests_writes() {
     let (f, image, overlay) = with_overlay();
     let (_, message) = f.problem();
-    assert!(message.contains("`origami drive fold system`"), "{message}");
+    assert!(!message.contains("origami drive fold"), "{message}");
     assert_eq!(f.other_option().drives_to_fold(), ["system"]);
 
     let mut wanted = read_machine(&f.dir).unwrap().drive.remove(0);
@@ -240,6 +242,86 @@ fn a_folded_disk_goes_to_the_other_engine_with_the_guests_writes() {
     assert!(fs::read(image).unwrap() == [b'B'; 2 << 16]);
     assert!(!overlay.exists());
     assert_eq!(f.other_option().problems, []);
+}
+
+/// Two disks with overlays, in a library the apps' core has open.
+#[cfg(unix)]
+fn two_overlays() -> (Fixture, PathBuf, facade::Core, facade::Machine) {
+    let (f, _, _) = with_overlay();
+    let image = f.root.path().join("second.img");
+    fs::write(&image, [b'B'; 2 << 16]).unwrap();
+    f.edit(|file| {
+        let mut drive = f.disk(image.to_str().unwrap());
+        (drive.name, drive.target, drive.overlay) = ("second".into(), 2, true);
+        file.drive.push(drive);
+    });
+    let slot = origami_machine::sha256_hex(b"0:2");
+    let overlay = f.dir.join("state/fake-overlays").join(slot);
+    fs::create_dir_all(&overlay).unwrap();
+    let base = origami_machine::protected_media::BaseIdentity::read(&image).unwrap();
+    let identity = serde_json::to_vec(&base).unwrap();
+    fs::write(overlay.join("base.json"), identity).unwrap();
+    fs::write(overlay.join("disk.qcow2"), qcow2_over(&base.path)).unwrap();
+    let engines: Vec<Arc<dyn Engine>> = vec![
+        Arc::new(FakeEngine::new()),
+        Arc::new(FakeEngine::second("other", |_| ())),
+    ];
+    let config = facade::Config::new(f.root.path());
+    let core = facade::Core::new(config, engines, None).unwrap();
+    let machine = core.open_machine(f.dir.to_str().unwrap()).unwrap();
+    (f, overlay, core, machine)
+}
+
+#[cfg(unix)]
+#[test]
+fn disks_are_all_copied_before_a_move_or_none_is() {
+    let wait = Some(std::time::Duration::from_secs(20));
+    let (f, overlay, _core, machine) = two_overlays();
+    let before = read_machine(&f.dir).unwrap();
+    let rows = machine.engine_rows().unwrap();
+    assert!(rows[0].selectable && !rows[1].selectable);
+    let titles: Vec<_> = rows[1].drives.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(titles, ["System disk", "Disk 2"]);
+    let drives: Vec<_> = rows[1].drives.iter().map(|d| d.id.clone()).collect();
+
+    // The second cannot be read.
+    let good = fs::read(overlay.join("disk.qcow2")).unwrap();
+    fs::write(overlay.join("disk.qcow2"), b"broken").unwrap();
+    let failed = machine.fold_and_move("other", &drives).unwrap().wait(wait);
+    let facade::OperationState::Failed(error) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(error.message.starts_with("No disk was changed"), "{error}");
+    let shown = machine.view().start_error.unwrap();
+    assert_eq!(shown.kind, facade::ErrorKind::NotMoved);
+
+    // The first is copied and the second, a large one, is not yet.
+    let mut large = good.clone();
+    large[24..32].copy_from_slice(&(64u64 << 30).to_be_bytes());
+    large[36..40].copy_from_slice(&128u32.to_be_bytes());
+    fs::write(overlay.join("disk.qcow2"), large).unwrap();
+    let moving = machine.fold_and_move("other", &drives).unwrap();
+    assert!(machine.start().is_err(), "the machine is taken throughout");
+    while !moving.progress().starts_with("Disk 2") {
+        assert!(!moving.state().is_finished(), "{:?}", moving.state());
+        std::thread::yield_now();
+    }
+    assert!(moving.fraction().unwrap() >= 0.5 && moving.cancel());
+    assert_eq!(moving.wait(wait), facade::OperationState::Cancelled);
+    assert_eq!(machine.view().start_error, None);
+    assert!(read_machine(&f.dir).unwrap() == before);
+    let left = fs::read_dir(f.dir.join("drives")).unwrap();
+    assert_eq!(left.count(), 0);
+
+    fs::write(overlay.join("disk.qcow2"), good).unwrap();
+    let moved = machine.fold_and_move("other", &drives).unwrap().wait(wait);
+    assert_eq!(moved, facade::OperationState::Succeeded);
+    let file = read_machine(&f.dir).unwrap();
+    assert_eq!(file.engine.id, "other");
+    let both = [[b'B'; 1 << 16], [b'N'; 1 << 16]].concat();
+    for drive in &file.drive {
+        assert!(fs::read(f.dir.join(&drive.image)).unwrap() == both);
+    }
 }
 
 #[cfg(unix)]
@@ -441,7 +523,7 @@ fn a_recorded_part_needs_a_stand_in_and_a_serial_does_not() {
         });
     });
     let error = f.refused(None, &[]);
-    assert!(error.contains("processor/0 with revision 2.6"), "{error}");
+    assert!(error.contains("processor 0 with revision 2.6"), "{error}");
     let options = |f: &Fixture| engine_options(&f.engines(), &f.dir, &[]).unwrap();
     assert_eq!(options(&f)[0].stand_ins_needed(), ["processor/0"]);
     let stand_ins = ["processor/0".to_string()];

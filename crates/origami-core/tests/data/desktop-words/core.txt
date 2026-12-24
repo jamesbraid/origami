@@ -709,7 +709,7 @@ settings while running: None
 edit while running: Some(
     CoreError {
         kind: Busy,
-        message: "stop the machine before changing its settings",
+        message: "Power off to change hardware settings.",
         detail: None,
         fix: None,
     },

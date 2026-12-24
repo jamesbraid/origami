@@ -13,6 +13,6 @@ public static class Labels
     /// <summary>The New Machine fields in the order they appear; the IRIX release row only follows a ready-made disk.</summary>
     public static class NewMachine
     {
-        public const string Engine = "Engine", Model = "Model", BootProm = "Boot PROM", Name = "Name", Disk = "Disk", Advanced = "Advanced";
+        public const string Engine = "Engine", Model = "Model", Name = "Name", Disk = "Disk", Advanced = "Advanced";
     }
 }

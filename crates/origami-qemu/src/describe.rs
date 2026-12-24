@@ -933,8 +933,8 @@ mod tests {
         let error = machines.build(&magnum).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "qemu has no magnum. Some machines need qemu-system-mips64el, which this \
-             qemu does not come with"
+            "QEMU (Origami) has no magnum. Some machines need qemu-system-mips64el, which this \
+             QEMU (Origami) does not come with"
         );
     }
 }

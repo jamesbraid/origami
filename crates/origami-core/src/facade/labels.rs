@@ -6,15 +6,7 @@ use super::{CpuUse, MachineFacts, MachineView, Redactor, UiString};
 use origami_machine::vocabulary::Shipped;
 use std::time::UNIX_EPOCH;
 
-/// The engine as a person knows it; the id stays `qemu` or `iris` in files
-/// and on the command line.
-pub fn engine_name(id: &str) -> String {
-    match id {
-        "qemu" => "QEMU (Origami)".into(),
-        "iris" => "Iris".into(),
-        other => other.into(),
-    }
-}
+pub use origami_machine::describe::engine_name;
 
 /// Whether SGI sold a machine this way, for people.
 pub fn shipped_text(shipped: &Shipped) -> String {

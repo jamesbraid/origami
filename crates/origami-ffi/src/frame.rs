@@ -85,9 +85,10 @@ impl From<CoreError> for Fail {
             ErrorKind::Unsupported => Status::Unsupported,
             ErrorKind::Io => Status::Io,
             ErrorKind::Engine | ErrorKind::Protocol => Status::Engine,
-            ErrorKind::NeedsUpgrade | ErrorKind::Cancelled | ErrorKind::Internal => {
-                Status::Internal
-            }
+            ErrorKind::NeedsUpgrade
+            | ErrorKind::NotMoved
+            | ErrorKind::Cancelled
+            | ErrorKind::Internal => Status::Internal,
         };
         Fail(status, e.message)
     }

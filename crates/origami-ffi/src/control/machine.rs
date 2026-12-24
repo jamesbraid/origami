@@ -526,6 +526,7 @@ pub struct OrigamiMachineView {
     pub last_error: Option<String>,
     pub problem: Option<OrigamiRunProblem>,
     /// Why the last start failed, until the next start.
+    /// Why the last start failed, or why the machine could not move.
     pub start_error: Option<OrigamiErrorInfo>,
     pub reason: String,
     /// The reason, when it says more than the state pill does.
@@ -1029,50 +1030,45 @@ impl From<f::Osview> for OrigamiOsview {
 
 /// What one engine makes of a stopped machine.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct OrigamiEngineOption {
+pub struct OrigamiEngineRow {
     /// The id `OrigamiMachine::start_on` takes, and the name to show.
-    pub engine: String,
+    pub id: String,
     pub name: String,
     /// Whether the machine is on it now.
     pub current: bool,
-    /// Why it cannot run the machine; empty when it can.
-    pub problems: Vec<OrigamiEngineNote>,
-    /// What it leaves out or replaces when it does.
-    pub differences: Vec<OrigamiEngineNote>,
+    /// Whether a person may pick it as it is.
+    pub selectable: bool,
+    /// Why it cannot run the machine, else what it leaves out or replaces.
+    pub notes: Vec<String>,
     /// The parts to pass to `start_on` once the person accepts the engine's
     /// own in their place; empty where that is not needed or not enough.
-    pub stand_ins_needed: Vec<String>,
+    pub stand_ins: Vec<OrigamiNamed>,
     /// The drives to pass to `fold_and_move` once the person agrees to have
     /// them copied; empty where that is not needed or not enough.
-    pub drives_to_fold: Vec<String>,
+    pub drives: Vec<OrigamiNamed>,
 }
 
+/// Something with an id, and the title a person knows it by.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct OrigamiEngineNote {
-    /// The part it is about, such as `drive/system` or `graphics/io3`.
-    pub part: String,
-    pub message: String,
+pub struct OrigamiNamed {
+    pub id: String,
+    pub title: String,
 }
 
-impl From<origami_core::EngineOption> for OrigamiEngineOption {
-    fn from(o: origami_core::EngineOption) -> Self {
-        let note = |part, message| OrigamiEngineNote { part, message };
+impl From<f::EngineRow> for OrigamiEngineRow {
+    fn from(row: f::EngineRow) -> Self {
+        let named = |n: f::Named| OrigamiNamed {
+            id: n.id,
+            title: n.title,
+        };
         Self {
-            stand_ins_needed: o.stand_ins_needed(),
-            drives_to_fold: o.drives_to_fold(),
-            name: f::engine_name(&o.engine),
-            engine: o.engine,
-            current: o.remembered,
-            problems: o
-                .problems
-                .into_iter()
-                .map(|p| note(p.part, p.message))
-                .collect(),
-            differences: o
-                .differences
-                .into_iter()
-                .map(|d| note(d.part, d.message))
-                .collect(),
+            id: row.id,
+            name: row.name,
+            current: row.current,
+            selectable: row.selectable,
+            notes: row.notes,
+            stand_ins: row.stand_ins.into_iter().map(named).collect(),
+            drives: row.drives.into_iter().map(named).collect(),
         }
     }
 }
@@ -1196,11 +1192,10 @@ impl OrigamiMachine {
         Ok(Arc::new(OrigamiOperation(self.0.start()?)))
     }
 
-    /// What each engine makes of the stopped machine, with stand-ins accepted
-    /// for `stand_ins`. Runs the engines' programs: off the UI thread.
-    pub fn engine_options(&self, stand_ins: Vec<String>) -> Res<Vec<OrigamiEngineOption>> {
-        let options = self.0.engine_options(&stand_ins)?;
-        Ok(options.into_iter().map(Into::into).collect())
+    /// What each engine makes of the stopped machine. Runs the engines'
+    /// programs: off the UI thread.
+    pub fn engine_rows(&self) -> Res<Vec<OrigamiEngineRow>> {
+        Ok(self.0.engine_rows()?.into_iter().map(Into::into).collect())
     }
 
     /// Move the stopped machine to `engine`, which must be able to run it
@@ -1210,9 +1205,11 @@ impl OrigamiMachine {
     }
 
     /// Copy `drives` with what the guest wrote apart from them to new images,
-    /// and move to `engine`. Takes minutes for a large disk: off the UI thread.
-    pub fn fold_and_move(&self, engine: String, drives: Vec<String>) -> Res<()> {
-        Ok(self.0.fold_and_move(&engine, &drives)?)
+    /// and move to `engine`. Long: returns at once, and can be cancelled while
+    /// it copies. A failure is also the view's `start_error`.
+    pub fn fold_and_move(&self, engine: String, drives: Vec<String>) -> Res<Arc<OrigamiOperation>> {
+        let operation = self.0.fold_and_move(&engine, &drives)?;
+        Ok(Arc::new(OrigamiOperation(operation)))
     }
 
     /// `start` on another engine, which the machine stays on if the start

@@ -4854,8 +4854,8 @@ fn a_start_on_another_engine_is_remembered_only_when_it_succeeds() {
     assert_eq!(current(), ("other".into(), "other".into()));
     let stop = machine.stop(StopKind::Clean).unwrap();
     assert_eq!(stop.wait(Some(WAIT)), OperationState::Succeeded);
-    let options = machine.engine_options(&[]).unwrap();
-    assert!(options.iter().all(|option| option.problems.is_empty()));
+    let rows = machine.engine_rows().unwrap();
+    assert!(rows.iter().all(|row| row.selectable));
 
     let waiting = f.engine.wait_for_cancel_in_launch();
     let start = machine.start_on(Some("fake"), &[]).unwrap();
@@ -4906,6 +4906,8 @@ fn a_change_of_modules_is_refused_on_the_row_it_is_about() {
     assert_eq!(titles, ["001c04 fake-node (1 CPU)", "001i14 fake-io"]);
     assert_eq!(pane.cables[0].title, "001c04/xio to 001i14/a");
     assert_eq!(pane.free_ports, ["001c04/link"]);
+    assert!(!pane.can_add_cable);
+    assert_eq!((pane.modules[0].processors, pane.modules[0].cables), (1, 1));
     assert!(pane.standard_cables && pane.problem.is_none());
 
     let save = |from: Option<&str>, kind: &str, at: &str, counts: &str| {

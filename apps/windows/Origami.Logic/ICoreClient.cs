@@ -62,8 +62,8 @@ public interface ICoreClient : IDisposable
     Task<IReadOnlyList<EngineChoice>> EngineChoicesAsync(string key);
     /// <summary>Moves a stopped machine to an engine that can run it as it is.</summary>
     Task SetEngineAsync(string key, string engine);
-    /// <summary>Copies the drives with what the guest wrote apart from them, and moves a stopped machine to the engine.</summary>
-    Task FoldAndMoveAsync(string key, EngineChoice to);
+    /// <summary>Copies the drives with what the guest wrote apart from them, and moves a stopped machine to the engine. Cancelled or failed, no drive is changed.</summary>
+    Task FoldAndMoveAsync(string key, EngineChoice to, IProgress<CopyProgress>? progress = null, CancellationToken ct = default);
     /// <summary>The Modules page, or null where the machine's modules cannot be changed. May start the engine's program.</summary>
     Task<ModulePane?> ModulePaneAsync(string key);
     /// <summary>Makes one change and returns the page as it then is. A refused one changes nothing, and the page says why.</summary>

@@ -448,7 +448,10 @@ fn what_a_module_held_comes_back_with_it() {
     let text = || fs::read_to_string(dir.join("machine.toml")).unwrap();
     set_mark(&dir, "node1-flash", 7);
     set_mark(&dir, "node2-flash", 8);
-    change_modules(&engine, &dir, &[remove("001c07")]).unwrap();
+    let report = change_modules(&engine, &dir, &[remove("001c07")]).unwrap();
+    let notes = report.lines.iter().filter(|line| line.kind == Kind::Note);
+    let kept = "state/001c07-node0-flash.raw stays for when its module comes back";
+    assert!(notes.map(|line| &*line.text).any(|text| text == kept));
     assert_eq!(mark(&dir, "001c07-node0-flash"), Some(7));
     assert_eq!(mark(&dir, "001c10-node0-flash"), Some(8));
     assert_eq!(mark(&dir, "node1-flash"), None);

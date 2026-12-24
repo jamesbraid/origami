@@ -155,6 +155,33 @@ func runSelfTest(library: String, out: String) {
         check("library-switch-back", waitFor(10) { app.models.map(\.name) == before }, ["now": app.models.map(\.name)])
     }
     #endif
+    // The Modules page of a rack: a module is added, refused where one is, and removed.
+    if fake {
+        do {
+            let op = try host.core.createMachine(request: OrigamiCreateRequest(
+                name: "rack", offering: "fakerack.1", memoryPerNodeMib: nil, graphics: nil, bootProm: library + "/prom.bin", ioProm: nil, engine: nil, systemDisk: nil, identity: nil))
+            _ = op.wait(timeoutMs: 10_000)
+            app.rescanNow()
+        } catch { check("create-rack-machine", false, ["error": "\(error)"]) }
+        if let rack = app.model(named: "rack") {
+            let sm = SettingsModel(machine: rack)
+            let places = { sm.modules?.modules.map(\.at) ?? [] }
+            let add = { (at: String) in sm.changeModules(.save(entry: OrigamiModuleEntry(from: nil, kind: "fake-node", at: at, counts: "1"))) }
+            sm.load(); sm.readRows()
+            check("modules-page-lists-a-rack", waitFor(30) { places() == ["001c04", "001i14"] }, ["modules": places(), "error": sm.modulesError ?? "none"])
+            add("001c07")
+            check("module-is-added", waitFor(30) { places() == ["001c04", "001c07", "001i14"] && !sm.working }, ["modules": places(), "error": sm.error ?? "none"])
+            add("001c04")
+            let refused = waitFor(30) { sm.modules?.modules.first { $0.refused }?.at == "001c04" && !sm.working }
+            check("module-in-a-taken-place-is-refused-on-its-row", refused && places().count == 3, ["modules": places()])
+            if let row = sm.modules?.modules.first(where: { $0.at == "001c07" }) {
+                let question = origamiAlert(kind: .removeModule(title: row.title, processors: row.processors, cables: row.cables), platform: thisPlatform)
+                check("module-removal-says-what-goes", question.body.contains("1 CPU"), ["body": question.body])
+            }
+            sm.changeModules(.remove(at: "001c07"))
+            check("module-is-removed", waitFor(30) { places() == ["001c04", "001i14"] && !sm.working }, ["modules": places(), "error": sm.error ?? "none"])
+        } else { check("modules-page-lists-a-rack", false, ["error": "no rack in the library"]) }
+    }
     // Settings: read through the core off the main thread, edit while stopped, refused while running. A machine of its
     // own, because editing the file must not change the one the rest of the run starts.
     if fake {
@@ -229,15 +256,29 @@ func runSelfTest(library: String, out: String) {
                   ["lines": sm.settings?.shares.first?.mountLines ?? [], "error": sm.error ?? "none"])
             sm.apply(.removeShare(name: "src"))
             check("share-removed-keeps-the-host-folder", waitFor(30) { sm.settings?.shares.isEmpty == true && !sm.working } && FileManager.default.fileExists(atPath: folder.path), [:])
-            check("engine-choice-lists-the-one-it-is-on", waitFor(30) { sm.engines.first { $0.current }?.engine == "fake" }, ["engines": sm.engines.map(\.engine)])
-            check("modules-page-is-left-out-for-a-machine-of-one-box", sm.modules == nil, [:])
-            sm.setEngine("other")
-            check("engine-choice-says-why-it-cannot-move", waitFor(30) { sm.error != nil && !sm.working }, ["error": sm.error ?? "none"])
+            check("engine-choice-lists-the-one-it-is-on", waitFor(30) { sm.engines.first { $0.current }?.id == "fake" }, ["engines": sm.engines.map(\.id)])
+            // Asked and answered: the engines come from the same read, and neither failed.
+            check("modules-page-is-left-out-for-a-machine-of-one-box", !sm.engines.isEmpty && sm.modulesError == nil && sm.modules == nil, ["error": sm.modulesError ?? "none"])
+            // Its engine refuses it while a disk image is gone, and the page and the move both say so.
+            let gone = folder.appendingPathComponent("gone.img")
+            try? Data(count: 512).write(to: gone)
+            if let target = sm.settings?.diskTarget { sm.apply(.attachDrive(path: gone.path, kind: .disk, target: target, overlay: false)) }
+            _ = waitFor(30) { sm.settings?.drives.isEmpty == false && !sm.working }
+            try? FileManager.default.removeItem(at: gone)
+            sm.setEngine("fake")
+            let refused = waitFor(30) { sm.error?.contains("missing drive image") == true && !sm.working }
+            sm.readRows()
+            let told = waitFor(30) { sm.engines.first { $0.id == "fake" }?.notes.contains { $0.contains("missing drive image") } == true }
+            check("engine-choice-says-why-it-cannot-move", refused && told, ["error": sm.error ?? "none"])
+            try? Data(count: 512).write(to: gone)
+            if let drive = sm.settings?.drives.first { sm.apply(.detachDrive(name: drive.name)) }
+            _ = waitFor(30) { sm.settings?.drives.isEmpty == true && !sm.working }
+            try? FileManager.default.removeItem(at: gone)
             // While the machine runs an edit is refused before it reaches the core.
             let wasLocked = sm.locked
             check("settings-locked-follows-the-machine", !wasLocked && victim.state == .stopped, ["locked_at_rest": wasLocked])
             let said = SettingsModel.say(CoreError.Busy(message: "x", detail: nil, fix: .none))
-            check("settings-busy-is-told-as-what-to-do", said.contains("Power off"), ["said": said])
+            check("settings-busy-is-told-in-the-cores-words", said == "x", ["said": said])
         }
     }
     // The About egg: h-i-n-v, however it is broken up, completes the word once; the core's inventory comes back

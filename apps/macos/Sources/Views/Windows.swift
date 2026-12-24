@@ -134,14 +134,14 @@ struct MachineSettings: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                List(Pane.allCases.filter { $0 != .modules || edit.modules != nil }, selection: $pane) { p in Label(p.rawValue, systemImage: p.symbol).tag(p) }
+                List(Pane.allCases.filter { $0 != .modules || edit.modules != nil || edit.modulesError != nil }, selection: $pane) { p in Label(p.rawValue, systemImage: p.symbol).tag(p) }
                     .listStyle(.sidebar).frame(width: Self.sidebarWidth)
                 Divider()
                 Form { detail }.formStyle(.grouped).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             HStack {
-                if let e = edit.error { Text(e).font(.caption).foregroundStyle(.red).lineLimit(2) }
+                if let e = edit.error { Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                 else if locked {
                     Text(ui(.powerOffToChangeHardwareSettings)).font(.caption).foregroundStyle(.secondary)
                     Button(ui(.powerOff)) { dismiss(); app.invoke(.powerOff) }.controlSize(.small)
@@ -153,44 +153,48 @@ struct MachineSettings: View {
         .frame(width: 700, height: Self.height)
         .onAppear { edit.load() }
         .sheet(item: $edit.draft) { _ in ShareNameSheet(edit: edit) }
+        .sheet(item: $module) { ModuleSheet(kinds: edit.modules?.kinds ?? [], edit: edit, draft: $0) }
+        .sheet(isPresented: $cabling) { CableSheet(ports: edit.modules?.freePorts ?? [], edit: edit) }
     }
 
     private var locked: Bool { model.isRunning }
 
     /// The engines, with why each one that cannot run the machine cannot. Choosing one applies at once.
     @ViewBuilder private var enginesSection: some View {
-        if edit.engines.isEmpty {
+        if let problem = edit.enginesError {
+            LabeledContent(ui(.engine)) { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        } else if edit.engines.isEmpty {
             if let engine = edit.engine { LabeledContent(ui(.engine), value: engine) }
         } else {
             Section(ui(.engine)) {
-                ForEach(edit.engines, id: \.engine) { option in
-                    let able = option.problems.isEmpty
+                if let p = edit.progress { OperationProgress(progress: p) { edit.cancelCopy() } }
+                ForEach(edit.engines, id: \.id) { option in
                     HStack {
-                        Button { if !option.current { edit.setEngine(option.engine) } } label: {
+                        Button { if !option.current { edit.setEngine(option.id) } } label: {
                             HStack(alignment: .firstTextBaseline) {
                                 Image(systemName: option.current ? "largecircle.fill.circle" : "circle")
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(option.name)
-                                    ForEach(able ? option.differences : option.problems, id: \.self) {
-                                        Text($0.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    ForEach(option.notes, id: \.self) {
+                                        Text($0).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }.contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain).disabled(locked || edit.working || !(able || option.current))
+                        .buttonStyle(.plain).disabled(locked || edit.working || !option.selectable)
                         .accessibilityAddTraits(option.current ? .isSelected : [])
                         Spacer()
-                        if !option.standInsNeeded.isEmpty {
+                        if !option.standIns.isEmpty {
                             Button(ui(.startWithStandIns)) {
-                                guard app.confirmed(.standIns(engine: option.name, parts: option.standInsNeeded)) else { return }
+                                guard app.confirmed(.standIns(engine: option.name, parts: option.standIns.map(\.title), moves: !option.current)) else { return }
                                 dismiss()
-                                model.start(on: option.engine, standIns: option.standInsNeeded)
+                                model.start(on: option.id, standIns: option.standIns.map(\.id))
                             }.disabled(locked || edit.working)
                         }
-                        if !option.drivesToFold.isEmpty {
+                        if !option.drives.isEmpty {
                             Button(ui(.copyTheDisksAndMove)) {
-                                guard app.confirmed(.foldDrives(engine: option.name, drives: option.drivesToFold)) else { return }
-                                edit.foldAndMove(option.engine, drives: option.drivesToFold)
+                                guard app.confirmed(.foldDrives(engine: option.name, drives: option.drives.map(\.title))) else { return }
+                                edit.foldAndMove(option.id, drives: option.drives.map(\.id))
                             }.disabled(locked || edit.working)
                         }
                     }
@@ -202,28 +206,29 @@ struct MachineSettings: View {
     /// The modules and the cables between them, with what the engine refused on the row it is about.
     @ViewBuilder private func modulesPane(_ p: OrigamiModulePane) -> some View {
         if let problem = p.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        ForEach(p.notes, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         Section(ui(.modules)) {
             ForEach(p.modules, id: \.at) { m in
                 HStack {
                     moduleText(m.title, m.detail, refused: m.refused)
                     Spacer()
                     Button("\(ui(.changeModule))…") { module = ModuleDraft(m) }.disabled(locked || edit.working).accessibilityLabel("\(ui(.changeModule)) \(m.at)")
-                    removeButton(m.remove, .remove(at: m.at))
+                    removeButton(m.remove) {
+                        if app.confirmed(.removeModule(title: m.title, processors: m.processors, cables: m.cables)) { edit.changeModules(.remove(at: m.at)) }
+                    }
                 }
             }
             Button("\(ui(.addAModule))…") { module = ModuleDraft(p.kinds) }.disabled(locked || edit.working)
         }
         Section(ui(.cables)) {
             ForEach(p.cables, id: \.title) { c in
-                HStack { moduleText(c.title, c.detail, refused: c.refused); Spacer(); removeButton(c.remove, .disconnect(one: c.one, other: c.other)) }
+                HStack { moduleText(c.title, c.detail, refused: c.refused); Spacer(); removeButton(c.remove) { edit.changeModules(.disconnect(one: c.one, other: c.other)) } }
             }
             HStack {
-                Button("\(ui(.addACable))…") { cabling = true }.disabled(locked || edit.working || p.freePorts.count < 2)
+                Button("\(ui(.addACable))…") { cabling = true }.disabled(locked || edit.working || !p.canAddCable)
                 if !p.standardCables { Button(ui(.useTheStandardCables)) { edit.changeModules(.standardCables) }.disabled(locked || edit.working) }
             }
         }
-        .sheet(item: $module) { ModuleSheet(kinds: p.kinds, edit: edit, draft: $0) }
-        .sheet(isPresented: $cabling) { CableSheet(ports: p.freePorts, edit: edit) }
     }
 
     private func moduleText(_ title: String, _ detail: String, refused: Bool) -> some View {
@@ -233,8 +238,8 @@ struct MachineSettings: View {
         }
     }
 
-    private func removeButton(_ label: String, _ action: OrigamiModuleAction) -> some View {
-        Button { edit.changeModules(action) } label: { Image(systemName: "minus.circle") }
+    private func removeButton(_ label: String, _ remove: @escaping () -> Void) -> some View {
+        Button(action: remove) { Image(systemName: "minus.circle") }
             .buttonStyle(.borderless).help(ui(.remove)).accessibilityLabel(label).disabled(locked || edit.working)
     }
 
@@ -429,6 +434,7 @@ struct MachineSettings: View {
             } else { loadingRow }
         case .modules:
             if let p = edit.modules { modulesPane(p) }
+            if let problem = edit.modulesError { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         case .graphics:
             if let s = edit.settings {
                 if let on = s.hostGpu {

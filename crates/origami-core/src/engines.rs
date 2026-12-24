@@ -1,8 +1,7 @@
 //! Which engines can run a machine, and moving a machine from one to another.
 
-use crate::Report;
 use origami_engine::{DiskFormat, DriveKind, Engine, EngineStores};
-use origami_machine::describe::{Difference, Problem};
+use origami_machine::describe::{engine_name, part_name, Difference, Problem};
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::{
@@ -22,9 +21,45 @@ pub struct EngineOption {
     pub differences: Vec<Difference>,
     /// Whether the machine runs on it now.
     pub remembered: bool,
+    /// The processors that both it and the machine's engine have and that can
+    /// go in place of the machine's own, which it lacks.
+    pub shared_processors: Vec<String>,
 }
 
 impl EngineOption {
+    pub fn can_run(&self) -> bool {
+        self.problems.is_empty()
+    }
+
+    /// Whether a person may pick it: the machine is on it or can move to it.
+    pub fn selectable(&self) -> bool {
+        self.can_run() || self.remembered
+    }
+
+    /// What to say of it: why it cannot run the machine, else what it leaves out.
+    pub fn notes(&self) -> Vec<String> {
+        let problems = self.problems.iter().map(|p| p.message.clone());
+        let differences = self.differences.iter().map(|d| d.message.clone());
+        match self.can_run() {
+            true => differences.collect(),
+            false => problems.collect(),
+        }
+    }
+
+    fn name(&self) -> String {
+        engine_name(&self.engine)
+    }
+
+    /// Whether it runs the machine, in one line.
+    pub fn verdict(&self) -> String {
+        let name = self.name();
+        match (self.remembered, self.can_run()) {
+            (_, false) => format!("{name} cannot run it: {}", self.notes().join("; ")),
+            (true, true) => format!("runs on {name}"),
+            (false, true) => format!("{name} can run it"),
+        }
+    }
+
     /// The parts to accept stand-ins for before it can run the machine; none
     /// where it needs no stand-in or where one would not be enough.
     pub fn stand_ins_needed(&self) -> Vec<String> {
@@ -78,8 +113,9 @@ impl<'a> View<'a> {
             let part = file.part.iter().find(recorded);
             if !part.is_some_and(|p| p.part_number.is_some() || p.revision.is_some()) {
                 return Err(format!(
-                    "the machine records no part number or revision for {name}, so it needs no \
-                     stand-in"
+                    "the machine records no part number or revision for {}, so it needs no \
+                     stand-in",
+                    part_name(name)
                 )
                 .into());
             }
@@ -116,6 +152,7 @@ impl<'a> View<'a> {
             engine: id,
             problems: vec![],
             differences: vec![],
+            shared_processors: vec![],
         };
         let machines = match engine.describe() {
             Ok(machines) => machines,
@@ -142,7 +179,7 @@ impl<'a> View<'a> {
         option.differences = differences;
         for name in &left {
             let value = &self.file.machine.inputs[name];
-            let message = format!("{} leaves out the setting {name}={value}", option.engine);
+            let message = format!("{} leaves out the setting {name}={value}", option.name());
             option.differences.push(Difference::new("system", message));
         }
         self.check_drives(engine, &mut option);
@@ -190,24 +227,22 @@ impl<'a> View<'a> {
             })
             .collect();
         if !shared.is_empty() {
-            let product = &self.file.machine.product;
-            let how = match vocabulary::get().replaceable_processor(product) {
-                true => ", which config set --processor fits",
-                false => "",
-            };
             problem.message.push_str(&format!(
-                "; {} and {} both have {}{how}",
-                self.file.engine.id,
-                option.engine,
+                "; {} and {} both have {}",
+                engine_name(&self.file.engine.id),
+                engine_name(&option.engine),
                 shared.join(", ")
             ));
+            if vocabulary::get().replaceable_processor(name) {
+                option.shared_processors = shared.into_iter().map(str::to_string).collect();
+            }
         }
     }
 
     /// Why no other engine may take the machine: what its own one keeps for it
     /// cannot be told.
     fn unknown_engine(&self) -> Option<Problem> {
-        let from = &self.file.engine.id;
+        let from = engine_name(&self.file.engine.id);
         let message = match &self.current {
             Err(error) => format!(
                 "the machine last ran on {from}, which may hold disk changes or NVRAM no other \
@@ -222,7 +257,7 @@ impl<'a> View<'a> {
     }
 
     fn check_drives(&self, engine: &dyn Engine, option: &mut EngineOption) {
-        let id = &option.engine;
+        let id = option.name();
         let known = engine.info().capabilities.disk_formats;
         for drive in &self.file.drive {
             let formats = known.iter().find(|f| kind_name(f.kind) == drive.kind);
@@ -244,7 +279,7 @@ impl<'a> View<'a> {
                 // Refused only on a move, which would leave the writes behind.
                 (_, Some(message)) if !option.remembered => {
                     code = Problem::UNFOLDED;
-                    format!("{message}; `origami drive fold {name}` puts it in a new image that both read")
+                    message
                 }
                 _ => continue,
             };
@@ -256,11 +291,12 @@ impl<'a> View<'a> {
     /// Which engine other than `engine` holds guest writes to `drive`, in words.
     fn held_by_another(&self, engine: &dyn Engine, drive: &Drive) -> Option<String> {
         let id = engine.info().id;
+        let name = engine_name(&id);
         let mut others = self.engines.iter().filter(|other| other.info().id != id);
         let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty())?;
         Some(format!(
-            "{} holds what the guest wrote to {} outside its image, where {id} would not see it",
-            other.info().id,
+            "{} holds what the guest wrote to {} outside its image, where {name} would not see it",
+            engine_name(&other.info().id),
             drive.name
         ))
     }
@@ -287,7 +323,7 @@ impl<'a> View<'a> {
                     "{} is {} bytes, and {} needs {}",
                     path.display(),
                     found.len(),
-                    option.engine,
+                    option.name(),
                     store.size
                 );
                 let part = format!("store/{}", store.name);
@@ -316,7 +352,7 @@ impl<'a> View<'a> {
                 let message = format!("missing machine state {}", path.display());
                 option.problems.push(Problem::new("state", &part, message));
             } else {
-                let message = format!("{} starts with a new {}", option.engine, store.name);
+                let message = format!("{} starts with a new {}", option.name(), store.name);
                 option.differences.push(Difference::new(&part, message));
             }
         }
@@ -378,6 +414,7 @@ impl<'a> View<'a> {
                     problems,
                     differences,
                     remembered: true,
+                    shared_processors: vec![],
                 };
                 (chosen, option)
             }
@@ -387,10 +424,9 @@ impl<'a> View<'a> {
                 }
                 let options = self.engines.iter().map(|engine| self.option(*engine));
                 let options: Vec<_> = options.collect();
-                let able = options.iter().position(|o| o.problems.is_empty());
-                let Some(chosen) = able else {
-                    let refusals: Vec<_> = options.iter().map(refusal).collect();
-                    return Err(refusals.join("\n").into());
+                let Some(chosen) = options.iter().position(EngineOption::can_run) else {
+                    let able = None;
+                    return Err(Box::new(Refused { options, able }));
                 };
                 (chosen, options.into_iter().nth(chosen).unwrap())
             }
@@ -398,23 +434,35 @@ impl<'a> View<'a> {
         if option.problems.is_empty() {
             return Ok((chosen, option.differences));
         }
-        let mut message = refusal(&option);
         let others = self.engines.iter().enumerate();
         let able = others
             .filter(|(index, _)| *index != chosen)
             .map(|(_, engine)| self.option(*engine))
-            .find(|option| option.problems.is_empty());
-        if let Some(able) = able {
-            message.push_str(&format!("\n{} can run it", able.engine));
-        }
-        Err(message.into())
+            .find(EngineOption::can_run)
+            .map(|able| able.engine);
+        let options = vec![option];
+        Err(Box::new(Refused { options, able }))
     }
 }
 
-fn refusal(option: &EngineOption) -> String {
-    let reasons: Vec<_> = option.problems.iter().map(|p| p.message.as_str()).collect();
-    format!("{} cannot run it: {}", option.engine, reasons.join("; "))
+/// No engine asked can run the machine.
+#[derive(Debug)]
+pub struct Refused {
+    pub options: Vec<EngineOption>,
+    /// Another one that can.
+    pub able: Option<String>,
 }
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let able = self.able.iter();
+        let able = able.map(|id| format!("{} can run it", engine_name(id)));
+        let lines = self.options.iter().map(EngineOption::verdict);
+        f.write_str(&lines.chain(able).collect::<Vec<_>>().join("\n"))
+    }
+}
+
+impl std::error::Error for Refused {}
 
 fn kind_name(kind: DriveKind) -> &'static str {
     match kind {
@@ -426,22 +474,6 @@ fn kind_name(kind: DriveKind) -> &'static str {
 
 fn reads(formats: &[DiskFormat], format: &str) -> bool {
     formats.iter().any(|known| known.extension() == format)
-}
-
-/// What `origami info` says of the engines.
-pub fn engine_report(options: &[EngineOption]) -> Report {
-    let mut report = Report::default();
-    for option in options {
-        report.detail(match (option.remembered, option.problems.is_empty()) {
-            (_, false) => refusal(option),
-            (true, true) => format!("runs on {}", option.engine),
-            (false, true) => format!("{} can run it", option.engine),
-        });
-        for difference in &option.differences {
-            report.detail(format!("  {}", difference.message));
-        }
-    }
-    report
 }
 
 /// A machine put on an engine. Dropping it puts the machine back on the one

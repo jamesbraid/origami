@@ -273,10 +273,16 @@ pub enum OrigamiAlertKind {
     StandIns {
         engine: String,
         parts: Vec<String>,
+        moves: bool,
     },
     FoldDrives {
         engine: String,
         drives: Vec<String>,
+    },
+    RemoveModule {
+        title: String,
+        processors: u32,
+        cables: u32,
     },
 }
 
@@ -293,8 +299,25 @@ pub fn origami_alert(kind: OrigamiAlertKind, platform: OrigamiPlatform) -> Origa
         K::Remove { name, disk_left } => f::AlertKind::Remove { name, disk_left },
         K::DetachDrive { name } => f::AlertKind::DetachDrive { name },
         K::RemoveDownload { name } => f::AlertKind::RemoveDownload { name },
-        K::StandIns { engine, parts } => f::AlertKind::StandIns { engine, parts },
+        K::StandIns {
+            engine,
+            parts,
+            moves,
+        } => f::AlertKind::StandIns {
+            engine,
+            parts,
+            moves,
+        },
         K::FoldDrives { engine, drives } => f::AlertKind::FoldDrives { engine, drives },
+        K::RemoveModule {
+            title,
+            processors,
+            cables,
+        } => f::AlertKind::RemoveModule {
+            title,
+            processors,
+            cables,
+        },
     };
     let a = f::alert(&kind, platform.into());
     OrigamiAlert {

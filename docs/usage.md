@@ -265,7 +265,7 @@ Windows cannot do this for an `--overlay` disk that QEMU wrote to, and refuses.
 
 It does not change the image the disk had, so a shared one stays as it was. A
 copy takes minutes for a large disk and needs room for all the disk holds. If it
-is cut short, run it again.
+is cut short, run it again. In the app, a copy you cancel changes no disk.
 
 Stop the machine before changing its drives.
 
@@ -858,11 +858,14 @@ engine cannot build stops the move, and the message names the processors both ha
 
 `machine.toml` can record a part's number or revision, for a machine copied from
 real hardware. No engine can promise that exact part, so the machine does not
-start until you accept the engine's own in its place, for that run:
+start until you accept the engine's own in its place:
 
 ```sh
 origami run -m my-fuel --stand-in processor/0
 ```
+
+Each start asks again. If that engine is not the one the machine is on, the machine
+moves to it once it has started, and stays there.
 
 ## Modules
 

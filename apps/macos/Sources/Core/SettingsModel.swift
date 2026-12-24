@@ -12,7 +12,10 @@ final class SettingsModel: ObservableObject {
     /// The Drives list as the core words it: a title and a caption for each drive, read in the background.
     @Published private(set) var driveRows: [OrigamiDriveRow] = []
     /// What each engine makes of the machine; empty while it runs.
-    @Published private(set) var engines: [OrigamiEngineOption] = []
+    @Published private(set) var engines: [OrigamiEngineRow] = []
+    /// Why the engines or the modules could not be read; the rest of Settings still works.
+    @Published private(set) var enginesError: String?
+    @Published private(set) var modulesError: String?
     /// The engine the machine is on, as a person knows it.
     @Published private(set) var engine: String?
     /// The Modules page; nil where the machine's modules cannot be changed.
@@ -34,6 +37,8 @@ final class SettingsModel: ObservableObject {
     let networkChoices = origamiHostNetworkModes()
     private var operation: OrigamiOperation?
     private var ticker: Timer?
+    /// The newest read of the rows; an older one that lands later is dropped.
+    private var reading = 0
 
     init(machine: MachineModel) { self.machine = machine }
 
@@ -101,22 +106,28 @@ final class SettingsModel: ObservableObject {
     }
 
     /// Read the Drives list: titles and captions, with the OS where the core knows it, and the engines. Off the main actor.
-    func readRows() {
+    /// `changed` is the Modules page a change came back with, which is kept.
+    func readRows(modules changed: OrigamiModulePane? = nil) {
         let host = machine.coreHost, key = machine.record.key, stopped = !locked
+        reading += 1
+        let mine = reading
         DispatchQueue.global(qos: .utility).async {
             let m = try? host.core.openMachine(key: key)
             let rows = (try? m?.driveRows()) ?? []
             // A running machine cannot move, and asking may start the engines' programs.
-            let engines = stopped ? (try? m?.engineOptions(standIns: [])) ?? [] : []
+            let engines = Result { stopped ? try m?.engineRows() ?? [] : [] }
             let engine = m.map { m in let id = m.view().engine; return host.core.engines().first { $0.id == id }?.name ?? id }
-            let modules = (try? m?.modulePane()) ?? nil
+            let modules = Result { try changed ?? m?.modulePane() }
             let console = (try? m?.bootConsole()).map { origamiStartupValue(console: $0) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    guard mine == self.reading else { return }
                     if self.driveRows != rows { self.driveRows = rows }
-                    if self.engines != engines { self.engines = engines }
+                    self.engines = (try? engines.get()) ?? []
+                    self.enginesError = engines.failure.map { Self.say($0) }
                     if self.engine != engine { self.engine = engine }
-                    if self.modules != modules { self.modules = modules }
+                    self.modules = (try? modules.get()) ?? nil
+                    self.modulesError = modules.failure.map { Self.say($0) }
                     if self.startup != console { self.startup = console }
                 }
             }
@@ -200,7 +211,29 @@ final class SettingsModel: ObservableObject {
     func foldAndMove(_ engine: String, drives: [String]) {
         guard !working else { return }
         if locked { error = ui(.powerOffToChangeHardwareSettings); return }
-        run { m in try m.foldAndMove(engine: engine, drives: drives); return (try m.settings(), []) }
+        working = true
+        let host = machine.coreHost, key = machine.record.key
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: String?
+            do {
+                let op = try host.core.openMachine(key: key).foldAndMove(engine: engine, drives: drives)
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.watch(op) } }
+                if case .failed(_, let message) = op.wait(timeoutMs: nil) { failure = message }
+            } catch { failure = Self.say(error) }
+            // Read again even after a failure: the copies may be in use although the move was refused.
+            let settings = try? host.core.openMachine(key: key).settings()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.ticker?.invalidate(); self.progress = nil; self.operation = nil
+                    self.working = false
+                    self.error = failure
+                    if let settings { self.settings = settings }
+                    self.readRows()
+                    // The machine's page shows a failure, which outlasts this window.
+                    self.machine.refresh()
+                }
+            }
+        }
     }
 
     /// Change the modules. A refusal comes back on the page, against the row it is about.
@@ -218,7 +251,10 @@ final class SettingsModel: ObservableObject {
                 MainActor.assumeIsolated {
                     self.working = false
                     switch result {
-                    case .success(let (pane, settings)): self.modules = pane; self.settings = settings; self.error = nil
+                    case .success(let (pane, settings)):
+                        self.settings = settings; self.error = nil
+                        // A read would lose why the change was refused, or what it left behind.
+                        self.readRows(modules: pane)
                     case .failure(let e): self.error = Self.say(e)
                     }
                 }
@@ -251,9 +287,6 @@ final class SettingsModel: ObservableObject {
         }
     }
 
-    /// The core's plain sentence, with Busy told as what to do about it.
-    nonisolated static func say(_ e: Error) -> String {
-        if let c = e as? CoreError, case .Busy = c { return ui(.powerOffToChangeHardwareSettings) }
-        return MachineModel.info(of: e).message
-    }
+    /// The core's plain sentence.
+    nonisolated static func say(_ e: Error) -> String { MachineModel.info(of: e).message }
 }

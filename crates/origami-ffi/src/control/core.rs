@@ -98,6 +98,7 @@ errors! {
     Io => Io,
     Protocol => Protocol,
     Engine => Engine,
+    NotMoved => NotMoved,
     Cancelled => Cancelled,
     Internal => Internal,
 }

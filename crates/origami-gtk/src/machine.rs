@@ -10,7 +10,7 @@ use crate::view_scale::{self, Layout, ViewScale};
 use crate::vk;
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use origami_core::facade::{state_label, CoreError, ShownState, StateLabel, UiString};
+use origami_core::facade::{state_label, CoreError, ErrorKind, ShownState, StateLabel, UiString};
 use origami_core::facade::{HookId, Machine, MachineState, Operation, OperationState};
 use origami_core::facade::{Platform, StageView, Surface};
 use origami_engine::ImportedUpdate;
@@ -702,7 +702,10 @@ impl MachineUi {
                 State::LeftRunning
             }
             // A start that failed leaves the machine "Stopped unexpectedly", as on the other apps.
-            MachineState::NotRunning if v.start_error.is_some() || self.start_failed.get() => {
+            MachineState::NotRunning
+                if v.start_error.is_some_and(|e| e.kind != ErrorKind::NotMoved)
+                    || self.start_failed.get() =>
+            {
                 State::Crashed
             }
             MachineState::NotRunning => State::Stopped,

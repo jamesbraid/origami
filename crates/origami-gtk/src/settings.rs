@@ -17,9 +17,10 @@ use gtk::glib;
 use origami_core::facade::NetworkSetting;
 use origami_core::facade::{empty_state, engine_name, AlertKind, EmptyKind, UiString};
 use origami_core::facade::{
-    CreateRequest, DiskChoice, IdentityField, ModulePane, OperationState, SystemDisk,
+    CreateRequest, DiskChoice, EngineRow, IdentityField, ModulePane, Named, OperationState,
+    SystemDisk,
 };
-use origami_core::{Change, EngineOption, Line, NetworkMode};
+use origami_core::{Change, Line, NetworkMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -61,7 +62,7 @@ struct Loaded {
     /// Each drive's title and caption, as the core words them.
     rows: Vec<origami_core::facade::DriveRow>,
     /// None where they cannot be changed.
-    modules: Option<ModulePane>,
+    modules: Result<Option<ModulePane>, String>,
     /// Where the PROM prints its startup messages.
     boot: Option<origami_core::facade::BootConsole>,
 }
@@ -81,14 +82,14 @@ fn load(machine: &origami_core::facade::Machine, dir: &std::path::Path) -> Resul
         network: settings.network,
         shares: settings.shares,
         rows: machine.drive_rows().map_err(|e| e.to_string())?,
-        modules: machine.module_pane().map_err(|e| e.to_string())?,
+        modules: machine.module_pane().map_err(|e| e.to_string()),
         boot: machine.boot_console().ok(),
         file,
     })
 }
 
 pub fn present_machine(app: &Rc<App>, parent: &adw::ApplicationWindow, m: &Rc<MachineUi>) {
-    present_with(app, parent, m, vec![], None);
+    present_with(app, parent, m, vec![], None, None);
 }
 
 /// Open the settings with `notes`, advice an edit just returned, shown at the top.
@@ -98,6 +99,7 @@ fn present_with(
     m: &Rc<MachineUi>,
     notes: Vec<Line>,
     page: Option<String>,
+    modules: Option<ModulePane>,
 ) {
     let (app, parent, m) = (app.clone(), parent.clone(), m.clone());
     glib::spawn_future_local(async move {
@@ -108,13 +110,16 @@ fn present_with(
             let engines = if running {
                 Ok(vec![])
             } else {
-                machine.engine_options(&[]).map_err(|e| e.to_string())
+                machine.engine_rows().map_err(|e| e.to_string())
             };
             (load(&machine, &dir), engines)
         })
         .await;
         let failed = || "the settings could not be read".to_string();
-        let (loaded, engines) = read.unwrap_or_else(|_| (Err(failed()), Err(failed())));
+        let (mut loaded, engines) = read.unwrap_or_else(|_| (Err(failed()), Err(failed())));
+        if let (Ok(loaded), Some(modules)) = (&mut loaded, modules) {
+            loaded.modules = Ok(Some(modules));
+        }
         let dialog = build_machine_dialog(&app, &parent, &m, loaded, engines, notes);
         if let Some(page) = page {
             dialog.show_titled(&page);
@@ -204,13 +209,28 @@ fn reopen(
     dialog: &Prefs,
     notes: Vec<Line>,
 ) {
+    reopen_with(app, parent, m, dialog, notes, None);
+}
+
+/// [`reopen`], with the Modules page a change of modules came back with.
+fn reopen_with(
+    app: &Rc<App>,
+    parent: &adw::ApplicationWindow,
+    m: &Rc<MachineUi>,
+    dialog: &Prefs,
+    notes: Vec<Line>,
+    modules: Option<ModulePane>,
+) {
     *m.entry.borrow_mut() = library::fresh(&app.core, &m.dir);
     crate::window::rebuild_hero(m);
     crate::window::refresh(app);
+    if dialog.dialog.root().is_none() {
+        return;
+    }
     // Notes are about the Network page, which the dialog then opens on.
     let page = notes.is_empty().then(|| dialog.visible_page()).flatten();
     dialog.close();
-    present_with(app, parent, m, notes, page);
+    present_with(app, parent, m, notes, page, modules);
 }
 
 /// While the machine runs, the line at the top of a page that says why its hardware is locked,
@@ -278,7 +298,7 @@ fn engine_group(
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     dialog: &Prefs,
-    options: &[EngineOption],
+    options: &[EngineRow],
 ) -> adw::PreferencesGroup {
     let g = adw::PreferencesGroup::builder()
         .title(UiString::Engine.text())
@@ -288,42 +308,34 @@ fn engine_group(
         if radio != &radios[0] {
             radio.set_group(Some(&radios[0]));
         }
-        let able = option.problems.is_empty();
-        let notes: Vec<&str> = if able {
-            option.differences.iter().map(|d| &*d.message).collect()
-        } else {
-            option.problems.iter().map(|p| &*p.message).collect()
-        };
         radio.set_valign(gtk::Align::Center);
-        radio.set_active(option.remembered);
-        radio.set_sensitive(able || option.remembered);
-        radio.set_widget_name(&format!("settings.engine.{}", option.engine));
+        radio.set_active(option.current);
+        radio.set_sensitive(option.selectable);
+        radio.set_widget_name(&format!("settings.engine.{}", option.id));
         let row = adw::ActionRow::builder()
-            .title(engine_name(&option.engine))
-            .subtitle(glib::markup_escape_text(&notes.join("\n")))
+            .title(&option.name)
+            .subtitle(glib::markup_escape_text(&option.notes.join("\n")))
             .subtitle_lines(0)
             .activatable_widget(radio)
             .build();
-        row.set_widget_name(&format!("settings.engine-row.{}", option.engine));
+        row.set_widget_name(&format!("settings.engine-row.{}", option.id));
         row.add_prefix(radio);
-        let parts = option.stand_ins_needed();
-        if !parts.is_empty() {
-            row.add_suffix(&stand_ins_button(app, parent, m, dialog, option, parts));
+        if !option.stand_ins.is_empty() {
+            row.add_suffix(&stand_ins_button(app, parent, m, dialog, option));
         }
-        let drives = option.drives_to_fold();
-        if !drives.is_empty() {
-            row.add_suffix(&fold_button(app, parent, m, dialog, option, drives));
+        if !option.drives.is_empty() {
+            row.add_suffix(&fold_button(app, parent, m, dialog, option));
         }
         g.add(&row);
     }
-    let current = options.iter().position(|option| option.remembered);
+    let current = options.iter().position(|option| option.current);
     for (option, radio) in options.iter().zip(&radios) {
-        if option.remembered {
+        if option.current {
             continue;
         }
         let before = current.map(|i| radios[i].clone());
         let (app, parent, m, d) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
-        let engine = option.engine.clone();
+        let engine = option.id.clone();
         radio.connect_toggled(move |r| {
             if !r.is_active() {
                 return;
@@ -341,29 +353,37 @@ fn engine_group(
     g
 }
 
-/// Starts the machine with the engine's own `parts` once the person accepts them, for that run.
+fn titles(named: &[Named]) -> Vec<String> {
+    named.iter().map(|named| named.title.clone()).collect()
+}
+
+fn ids(named: &[Named]) -> Vec<String> {
+    named.iter().map(|named| named.id.clone()).collect()
+}
+
+/// Starts the machine with the engine's own parts once the person accepts them, for that run.
 fn stand_ins_button(
     app: &Rc<App>,
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     dialog: &Prefs,
-    option: &EngineOption,
-    parts: Vec<String>,
+    option: &EngineRow,
 ) -> gtk::Button {
     let button = gtk::Button::builder()
         .label(UiString::StartWithStandIns.text())
         .valign(gtk::Align::Center)
         .build();
-    button.set_widget_name(&format!("settings.stand-ins.{}", option.engine));
+    button.set_widget_name(&format!("settings.stand-ins.{}", option.id));
     let (app, parent, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
-    let engine = option.engine.clone();
+    let option = option.clone();
     button.connect_clicked(move |_| {
         let kind = AlertKind::StandIns {
-            engine: engine_name(&engine),
-            parts: parts.clone(),
+            engine: option.name.clone(),
+            parts: titles(&option.stand_ins),
+            moves: !option.current,
         };
         let (a, m, dialog) = (app.clone(), m.clone(), dialog.clone());
-        let (engine, parts) = (engine.clone(), parts.clone());
+        let (engine, parts) = (option.id.clone(), ids(&option.stand_ins));
         alerts::confirm(&app, &parent, kind, move || {
             dialog.close();
             crate::app::start_on(&a, &m, Some(&engine), &parts);
@@ -372,41 +392,74 @@ fn stand_ins_button(
     button
 }
 
-/// Copies `drives` with the guest's writes and moves the machine, once the person agrees.
+/// Copies the drives with the guest's writes and moves the machine, once the person agrees.
 fn fold_button(
     app: &Rc<App>,
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     dialog: &Prefs,
-    option: &EngineOption,
-    drives: Vec<String>,
+    option: &EngineRow,
 ) -> gtk::Button {
     let button = gtk::Button::builder()
         .label(UiString::CopyTheDisksAndMove.text())
         .valign(gtk::Align::Center)
         .build();
-    button.set_widget_name(&format!("settings.fold.{}", option.engine));
+    button.set_widget_name(&format!("settings.fold.{}", option.id));
     let (app, parent, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
-    let engine = option.engine.clone();
-    button.connect_clicked(move |button| {
+    let option = option.clone();
+    button.connect_clicked(move |_| {
         let kind = AlertKind::FoldDrives {
-            engine: engine_name(&engine),
-            drives: drives.clone(),
+            engine: option.name.clone(),
+            drives: titles(&option.drives),
         };
         let (a, p, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
-        let (engine, drives, button) = (engine.clone(), drives.clone(), button.clone());
+        let (engine, drives) = (option.id.clone(), ids(&option.drives));
         alerts::confirm(&app, &parent, kind, move || {
-            button.set_sensitive(false);
-            let edit = move |machine: &origami_core::facade::Machine| {
-                let moved = machine.fold_and_move(&engine, &drives);
-                moved.map(|()| Default::default())
-            };
-            apply_with(&a, &p, &m, &dialog, edit, move || {
-                button.set_sensitive(true)
-            });
+            fold_and_move(&a, &p, &m, &dialog, &engine, &drives)
         });
     });
     button
+}
+
+/// Copy `drives` and move to `engine`, with the progress over the settings until it ends.
+fn fold_and_move(
+    app: &Rc<App>,
+    parent: &adw::ApplicationWindow,
+    m: &Rc<MachineUi>,
+    settings: &Prefs,
+    engine: &str,
+    drives: &[String],
+) {
+    let op = match m.machine.fold_and_move(engine, drives) {
+        Ok(op) => op,
+        Err(e) => return settings.add_toast(crate::window::new_toast(&e.to_string())),
+    };
+    let (dialog, go, bar, line, stop, err) =
+        edit_dialog(UiString::CopyTheDisksAndMove.text(), "", &[]);
+    go.set_visible(false);
+    dialog.set_can_close(false);
+    stop.set_widget_name("settings.fold.cancel");
+    dialog.present(Some(&settings.dialog));
+    let (app, parent, m, settings) = (app.clone(), parent.clone(), m.clone(), settings.clone());
+    let (over, cancel, shown) = (dialog.clone(), stop.clone(), bar.clone());
+    disks::follow(op, &bar, &line, &stop, move |state| {
+        // The machine's page says why it stayed, after this dialog is gone.
+        *m.error.borrow_mut() = m.machine.view().start_error;
+        let (app, parent, m, settings) = (app.clone(), parent.clone(), m.clone(), settings.clone());
+        over.set_can_close(true);
+        over.connect_closed(move |_| reopen(&app, &parent, &m, &settings, vec![]));
+        match state {
+            OperationState::Failed(e) => {
+                err.set_label(&e.to_string());
+                err.set_visible(true);
+                cancel.set_visible(false);
+                shown.set_visible(false);
+            }
+            _ => {
+                over.close();
+            }
+        }
+    });
 }
 
 fn build_machine_dialog(
@@ -414,7 +467,7 @@ fn build_machine_dialog(
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     loaded: Result<Loaded, String>,
-    engines: Result<Vec<EngineOption>, String>,
+    engines: Result<Vec<EngineRow>, String>,
     notes: Vec<Line>,
 ) -> Prefs {
     let dialog = Prefs::new(&format!("{} Settings", m.name));
@@ -545,29 +598,40 @@ fn build_machine_dialog(
             }
             hw.add(&g);
             dialog.add(&hw);
-            if let Some(modules) = &l.modules {
-                let page = adw::PreferencesPage::builder()
-                    .title(UiString::Modules.text())
-                    .icon_name("view-grid-symbolic")
-                    .build();
+            let modules_page = adw::PreferencesPage::builder()
+                .title(UiString::Modules.text())
+                .icon_name("view-grid-symbolic")
+                .build();
+            if let Err(e) = &l.modules {
+                let row = value_row(UiString::Modules.text(), e);
+                modules_page.add(&group("", vec![row]));
+                dialog.add(&modules_page);
+            }
+            if let Ok(Some(modules)) = &l.modules {
+                let page = modules_page;
+                let app_of_page = app.clone();
                 add_locked(app, &dialog, &page, running);
                 let (app, parent, m, d) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
-                let change = move |action, refused: Box<dyn FnOnce(ModulePane)>| {
+                let change = move |action, refused: Box<dyn FnOnce(Option<ModulePane>)>| {
                     let (machine, app, parent) = (m.machine.clone(), app.clone(), parent.clone());
                     let (m, d) = (m.clone(), d.clone());
                     glib::spawn_future_local(async move {
                         let changed =
                             gtk::gio::spawn_blocking(move || machine.change_modules(action)).await;
                         match changed {
-                            Ok(Ok(Some(pane))) if pane.refused() => refused(pane),
-                            Ok(Ok(_)) => reopen(&app, &parent, &m, &d, vec![]),
-                            Ok(Err(e)) => d.add_toast(crate::window::new_toast(&e.to_string())),
-                            Err(_) => {}
+                            Ok(Ok(Some(pane))) if pane.refused() => refused(Some(pane)),
+                            Ok(Ok(pane)) => reopen_with(&app, &parent, &m, &d, vec![], pane),
+                            Ok(Err(e)) => {
+                                refused(None);
+                                d.add_toast(crate::window::new_toast(&e.to_string()))
+                            }
+                            Err(_) => refused(None),
                         }
                     });
                 };
                 let modules_page = Rc::new(crate::modules::Page {
                     page: page.clone(),
+                    app: app_of_page,
                     dialog: dialog.dialog.clone(),
                     running,
                     change: Box::new(change),
@@ -1864,7 +1928,7 @@ fn new_machine_dialog(
     g.add(&combo);
     // Only for a model whose PROM nobody can download.
     let prom_row = adw::ActionRow::builder()
-        .title("Boot PROM")
+        .title(UiString::BootProm.text())
         .activatable(true)
         .visible(false)
         .build();
@@ -2014,7 +2078,7 @@ fn new_machine_dialog(
         let (parent, prom, ready) = (parent.clone(), prom.clone(), ready.clone());
         prom_row.connect_activated(move |row| {
             let (row, prom, ready) = (row.clone(), prom.clone(), ready.clone());
-            disks::pick_path(&parent, "Choose the boot PROM", move |file| {
+            disks::pick_path(&parent, UiString::ChooseTheBootProm.text(), move |file| {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 row.set_subtitle(&name);
                 *prom.borrow_mut() = Some(file);

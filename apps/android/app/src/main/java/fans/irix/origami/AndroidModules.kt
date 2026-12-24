@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import uniffi.origami_ffi.OrigamiAlertKind
 import uniffi.origami_ffi.OrigamiModuleAction
 import uniffi.origami_ffi.OrigamiModuleEntry
 import uniffi.origami_ffi.OrigamiModuleKind
@@ -32,15 +33,17 @@ import uniffi.origami_ffi.origamiModuleComplete
 internal fun ModulesPane(pane: OrigamiModulePane, enabled: Boolean, onAction: (OrigamiModuleAction) -> Unit) {
     var entry by remember { mutableStateOf<OrigamiModuleEntry?>(null) }
     var cabling by remember { mutableStateOf(false) }
-    LaunchedEffect(enabled) { if (!enabled) { entry = null; cabling = false } }
+    var remove by remember { mutableStateOf<OrigamiModuleRow?>(null) }
+    LaunchedEffect(enabled) { if (!enabled) { entry = null; cabling = false; remove = null } }
 
     pane.problem?.let { Refusal(it) }
+    pane.notes.forEach { SettingNote(it) }
     SectionHeader(settingText(OrigamiUiString.MODULES))
     pane.modules.forEach { module ->
         ModuleItem(module.title, module.detail, module.refused)
         SettingActions {
             TextButton(onClick = { entry = module.entry() }, enabled = enabled) { Text(settingText(OrigamiUiString.CHANGE_MODULE)) }
-            RemoveAction(module.remove, enabled) { onAction(OrigamiModuleAction.Remove(module.at)) }
+            RemoveAction(module.remove, enabled) { remove = module }
         }
     }
     SettingActions(outlined = true) {
@@ -57,7 +60,7 @@ internal fun ModulesPane(pane: OrigamiModulePane, enabled: Boolean, onAction: (O
         }
     }
     SettingActions(outlined = true) {
-        OutlinedButton(onClick = { cabling = true }, enabled = enabled && pane.freePorts.size > 1) {
+        OutlinedButton(onClick = { cabling = true }, enabled = enabled && pane.canAddCable) {
             ButtonIcon(R.drawable.ic_add)
             Text(settingText(OrigamiUiString.ADD_A_CABLE))
         }
@@ -78,6 +81,12 @@ internal fun ModulesPane(pane: OrigamiModulePane, enabled: Boolean, onAction: (O
         cabling = false
         onAction(OrigamiModuleAction.Connect(one, other))
     }
+    remove?.let { row ->
+        CoreAlertDialog(OrigamiAlertKind.RemoveModule(row.title, row.processors, row.cables), onDismiss = { remove = null }, onConfirm = {
+            remove = null
+            onAction(OrigamiModuleAction.Remove(row.at))
+        })
+    }
 }
 
 internal fun OrigamiModuleRow.entry() = OrigamiModuleEntry(at, kind, at, counts)
@@ -93,7 +102,7 @@ private fun ModuleItem(title: String, detail: String, refused: Boolean) {
 }
 
 @Composable
-private fun Refusal(text: String) {
+internal fun Refusal(text: String) {
     Text(text, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error)
 }
 

@@ -94,7 +94,7 @@ struct MachineStage: View {
     @ViewBuilder private var content: some View {
         switch model.state {
         case .stopped:
-            if model.shown == .cantOpen { StateCard(model: model) } else { Hero(model: model) }
+            if model.shown == .cantOpen || model.startError?.kind == .notMoved { StateCard(model: model) } else { Hero(model: model) }
         case .starting: StartingCard(model: model)
         case .running: stage
         case .paused: stage.overlay { PausedOverlay(model: model) }
@@ -325,6 +325,8 @@ struct StateCard: View {
             return model.record.problem.map { OrigamiErrorInfo(kind: .invalid, message: $0, detail: nil, fix: OrigamiErrorFix.none) }
         case .exited:
             return model.startError ?? OrigamiErrorInfo(kind: .engine, message: model.failure ?? "", detail: nil, fix: OrigamiErrorFix.none)
+        case .stopped:
+            return model.startError
         default:
             return nil
         }

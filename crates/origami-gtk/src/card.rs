@@ -150,12 +150,16 @@ fn act(app: &Rc<App>, w: &Rc<Win>, entry: &Entry, kind: ActionKind) {
         ActionKind::ChooseFirmware => {
             let (app, w, entry) = (app.clone(), w.clone(), entry.clone());
             let win = w.win.clone();
-            crate::disks::pick_path(&win.clone(), "Choose the boot PROM", move |prom| {
-                let (app, w, entry) = (app.clone(), w.clone(), entry.clone());
-                crate::disks::pick_path(&win, "Choose the IO PROM", move |io| {
-                    upgrade(&app, &w, &entry, Some((prom.clone(), io)));
-                });
-            });
+            crate::disks::pick_path(
+                &win.clone(),
+                UiString::ChooseTheBootProm.text(),
+                move |prom| {
+                    let (app, w, entry) = (app.clone(), w.clone(), entry.clone());
+                    crate::disks::pick_path(&win, "Choose the IO PROM", move |io| {
+                        upgrade(&app, &w, &entry, Some((prom.clone(), io)));
+                    });
+                },
+            );
         }
         _ => {}
     }

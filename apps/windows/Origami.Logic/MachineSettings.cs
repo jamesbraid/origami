@@ -44,19 +44,17 @@ public sealed record MachineSettings(
     /// <summary>The engine the machine is on, as a person knows it.</summary>
     string Engine = "");
 
-/// <summary>What one engine makes of a stopped machine. <c>Problems</c> say why it cannot run it, <c>Differences</c> what it leaves out or replaces,
-/// <c>StandInsNeeded</c> names the parts a person has to accept its own in place of, and <c>DrivesToFold</c> the drives to copy before a move.</summary>
-public sealed record EngineChoice(string Id, string Name, bool Current, IReadOnlyList<string> Problems, IReadOnlyList<string> Differences, IReadOnlyList<string> StandInsNeeded, IReadOnlyList<string> DrivesToFold)
-{
-    /// <summary>Whether it can be picked: it can run the machine, or the machine is on it.</summary>
-    public bool Selectable => Current || Problems.Count == 0;
-    public string Caption => string.Join("\n", Problems.Count == 0 ? Differences : Problems);
-}
+/// <summary>What one engine makes of a stopped machine, as the core words it. <c>StandIns</c> are the parts a person has to accept its own in place of,
+/// and <c>Drives</c> the ones to copy before a move.</summary>
+public sealed record EngineChoice(string Id, string Name, bool Current, bool Selectable, IReadOnlyList<string> Notes, IReadOnlyList<Named> StandIns, IReadOnlyList<Named> Drives);
+/// <summary>Something with an id, and the title a person knows it by.</summary>
+public sealed record Named(string Id, string Title);
 
-/// <summary>The Modules page as the core words it. <c>Problem</c> is why the last change was refused, where no row says it.</summary>
-public sealed record ModulePane(IReadOnlyList<ModuleRow> Modules, IReadOnlyList<CableRow> Cables, IReadOnlyList<ModuleKind> Kinds, IReadOnlyList<string> FreePorts, bool StandardCables, string? Problem);
-/// <summary>One module; <c>Detail</c> is the refusal where it is <c>Refused</c>, and <c>Counts</c> the processors on each node board, such as 4,2.</summary>
-public sealed record ModuleRow(string At, string Kind, string Title, string Detail, string Counts, bool Refused, string Remove);
+/// <summary>The Modules page as the core words it. <c>Problem</c> is why the last change was refused, where no row says it, and <c>Notes</c> what one left behind.</summary>
+public sealed record ModulePane(IReadOnlyList<ModuleRow> Modules, IReadOnlyList<CableRow> Cables, IReadOnlyList<ModuleKind> Kinds, IReadOnlyList<string> FreePorts, bool StandardCables, bool CanAddCable, string? Problem, IReadOnlyList<string> Notes);
+/// <summary>One module; <c>Detail</c> is the refusal where it is <c>Refused</c>, and <c>Counts</c> the processors on each node board, such as 4,2.
+/// <c>Processors</c> and <c>Cables</c> go with it when it is removed.</summary>
+public sealed record ModuleRow(string At, string Kind, string Title, string Detail, string Counts, bool Refused, string Remove, int Processors, int Cables);
 public sealed record CableRow(string One, string Other, string Title, string Detail, bool Refused, string Remove);
 public sealed record ModuleKind(string Id, string Name, bool HasBoards);
 /// <summary>What a person enters for a module; <c>From</c> is where the one being changed is now, null for a new one.</summary>

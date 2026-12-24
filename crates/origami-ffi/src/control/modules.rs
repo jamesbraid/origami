@@ -13,6 +13,10 @@ pub struct OrigamiModulePane {
     pub free_ports: Vec<String>,
     /// Whether the machine has the cables SGI gave one like it.
     pub standard_cables: bool,
+    /// Whether two ports are free for another cable.
+    pub can_add_cable: bool,
+    /// What the last change left behind.
+    pub notes: Vec<String>,
     /// Why the last change was refused, where no row says it.
     pub problem: Option<String>,
 }
@@ -27,6 +31,9 @@ pub struct OrigamiModuleRow {
     pub detail: String,
     /// The processors on each node board: `4,2`, empty without node boards.
     pub counts: String,
+    /// What goes with the module, for the question before it is removed.
+    pub processors: u32,
+    pub cables: u32,
     pub refused: bool,
     /// What a screen reader says for its Remove button.
     pub remove: String,
@@ -79,6 +86,8 @@ impl From<f::ModulePane> for OrigamiModulePane {
             title: row.title,
             detail: row.detail,
             counts: row.counts,
+            processors: row.processors,
+            cables: row.cables,
             refused: row.refused,
             remove: row.remove,
         };
@@ -104,6 +113,8 @@ impl From<f::ModulePane> for OrigamiModulePane {
             kinds: pane.kinds.into_iter().map(kind).collect(),
             free_ports: pane.free_ports,
             standard_cables: pane.standard_cables,
+            can_add_cable: pane.can_add_cable,
+            notes: pane.notes,
             problem: pane.problem,
         }
     }

@@ -372,7 +372,7 @@ fn an_o2_moves_between_iris_and_qemu_with_its_flash_and_nvram() {
     let refused = put_on_engine(&[&qemu, &iris], &dir, Some("iris"), &[]);
     let refused = refused.err().unwrap().to_string();
     assert!(
-        refused.contains("both have r12000-400mhz-2mb, which config set --processor fits"),
+        refused.contains("QEMU (Origami) and Iris both have r12000-400mhz-2mb"),
         "{refused}"
     );
     fit("r12000-400mhz-2mb").unwrap();
