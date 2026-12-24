@@ -2061,9 +2061,10 @@ def hidpi():
                 b = rows[name]
                 pointer_to((b[0] + b[2] / 2) * factor, (b[1] + b[3] / 2) * factor)
                 click()
-                time.sleep(0.6)
-                got = sorted(m["name"] for m in a.state()["machines"])
-                check("clicking the %s row shows %s, once" % (name, name), got == shown and a.state()["selection"] == name, [got, b])
+                a.wait("%s selected" % name, lambda: a.state()["selection"] == name, 10, 0.2)
+                s = a.state()
+                got = sorted(m["name"] for m in s["machines"])
+                check("clicking the %s row shows %s, once" % (name, name), got == shown and s["selection"] == name, [got, s["selection"], b])
         a.req("open octane2")
         a.req("invoke machine.start octane2")
         c = prom_ready(a, "octane2")
