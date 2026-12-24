@@ -1,7 +1,7 @@
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use origami_core::{
-    FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec, ModuleChange, ModuleEdit,
-    NetworkChange, ProductRequest, ScsiAddress,
+    Change, FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec, ModuleChange,
+    ModuleEdit, NetworkChange, ProductRequest, ScsiAddress,
 };
 use origami_machine::{Cable, Module};
 use origami_qemu::runtime::{Display, GpuUuid};
@@ -397,21 +397,21 @@ pub enum NetAction {
     /// Change networking on a stopped guest
     Set {
         /// How the guest is networked
-        #[arg(long, value_enum)]
-        mode: NetworkMode,
+        #[arg(long, value_enum, required_unless_present = "mac")]
+        mode: Option<NetworkMode>,
         /// Instigator's private network endpoint, or the socket_vmnet socket
-        #[arg(long, required_if_eq("mode", "vmnet"))]
+        #[arg(long, required_if_eq("mode", "vmnet"), requires = "mode")]
         endpoint: Option<String>,
         /// Tap device on Linux, or TAP-Windows6 adapter name on Windows
-        #[arg(long, required_if_eq("mode", "tap"))]
+        #[arg(long, required_if_eq("mode", "tap"), requires = "mode")]
         interface: Option<String>,
         /// Address on a tap or vmnet network where shares are served, such as 192.168.1.50/24
-        #[arg(long, value_name = "ADDRESS/PREFIX")]
+        #[arg(long, value_name = "ADDRESS/PREFIX", requires = "mode")]
         share_address: Option<String>,
         /// Private /24 for user and private networking (default 10.98.0.0/24)
-        #[arg(long, value_name = "A.B.C.0/24")]
+        #[arg(long, value_name = "A.B.C.0/24", requires = "mode")]
         subnet: Option<String>,
-        /// Machine MAC, when it has none yet
+        /// The machine's station address; alone, it leaves the network as it is
         #[arg(long)]
         mac: Option<String>,
     },
@@ -1672,14 +1672,17 @@ impl From<NetworkMode> for origami_core::NetworkMode {
 
 /// The network change `net set` asks for, once its options agree with the mode.
 pub fn network_change(
-    mode: NetworkMode,
+    mode: Option<NetworkMode>,
     endpoint: Option<String>,
     interface: Option<String>,
     share_address: Option<String>,
     subnet: Option<String>,
     mac: Option<String>,
-) -> Result<NetworkChange, String> {
+) -> Result<Change, String> {
     use NetworkMode::{Private, Tap, User, Vmnet};
+    let Some(mode) = mode else {
+        return Ok(Change::SetMac(mac.ok_or("--mode or --mac is required")?));
+    };
     if subnet.is_some() && !matches!(mode, User | Private) {
         return Err("--subnet requires --mode user or private".into());
     }
@@ -1689,17 +1692,14 @@ pub fn network_change(
     if interface.is_some() && mode != Tap {
         return Err("--interface requires --mode tap".into());
     }
-    if mac.is_some() && !matches!(mode, Private | Tap | Vmnet) {
-        return Err("--mac requires --mode private, tap or vmnet".into());
-    }
-    Ok(NetworkChange {
+    Ok(Change::SetNetwork(NetworkChange {
         mode: mode.into(),
         endpoint,
         interface,
         share_address,
         subnet,
         mac,
-    })
+    }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

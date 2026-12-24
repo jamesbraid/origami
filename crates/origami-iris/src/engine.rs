@@ -162,6 +162,24 @@ impl Engine for IrisEngine {
         })
     }
 
+    fn with_station_address(
+        &self,
+        dir: &Path,
+        build: &Build,
+        mac: &str,
+    ) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+        let mac = crate::nvram::parse_mac(mac).ok_or("the MAC is malformed")?;
+        let mut stores = vec![];
+        for store in &build.stores {
+            if let Some(kind) = crate::nvram::Kind::of(&store.initial) {
+                let path = origami_machine::stores::state_path(dir, store);
+                let image = crate::nvram::with_address(fs::read(&path)?, kind, mac);
+                stores.extend(image.map(|image| (path, image)));
+            }
+        }
+        Ok(stores)
+    }
+
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report {
         let machines = match self.describe() {
             Ok(machines) => machines,

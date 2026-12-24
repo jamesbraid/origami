@@ -1795,14 +1795,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 } => change(
                     &engines,
                     dir,
-                    Change::SetNetwork(cli::network_change(
-                        mode,
-                        endpoint,
-                        interface,
-                        share_address,
-                        subnet,
-                        mac,
-                    )?),
+                    cli::network_change(mode, endpoint, interface, share_address, subnet, mac)?,
                     json_out,
                 )?,
                 NetAction::Forward { action } => match action {

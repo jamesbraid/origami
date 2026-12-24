@@ -32,6 +32,8 @@ New:
   fast. It can still fall behind while your computer is too busy to keep up.
   A machine made with an earlier version keeps its old clock setting, so set
   the date once as root and it stays right.
+- `origami net set --mac` changes the station address of a stopped machine, and a start
+  that fails because the NVRAM holds another address names the command.
 - `machine.toml` can record a tablet, a dongle or a tape deck on a serial line. Neither
   engine runs them yet, so such a machine opens but does not start.
 - `input move --relative` moves the mouse by an amount, and `input button`

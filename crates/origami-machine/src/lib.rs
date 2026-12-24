@@ -524,8 +524,7 @@ pub fn tcp_endpoint(endpoint: &str) -> Result<Option<SocketAddrV4>> {
 }
 
 /// Give the machine `mac`, the one Ethernet address QEMU uses for its
-/// identity records and onboard adapter. A machine keeps the address it has:
-/// changing it would change the identity an installed guest knows.
+/// identity records and onboard adapter.
 pub fn set_machine_mac(
     machines: &Description,
     dir: &Path,
@@ -540,24 +539,21 @@ pub fn set_machine_mac(
         check_mac(&build, mac)?;
     }
     let mac = mac.to_ascii_lowercase();
-    match &file.identity {
-        Some(identity) if !identity.mac.eq_ignore_ascii_case(&mac) => Err(format!(
-            "this machine's MAC is {}; omit --mac or pass that address",
-            identity.mac
-        )
-        .into()),
-        Some(_) => Ok(()),
-        None => {
-            mac::check_free(
-                machines,
-                dir,
-                machines.build(&file.machine).ok().as_ref(),
-                &mac,
-            )?;
-            file.identity = Some(Identity::new(&mac, None));
-            Ok(())
-        }
+    let held = file.identity.as_ref().map(|identity| &identity.mac);
+    if held.is_some_and(|held| held.eq_ignore_ascii_case(&mac)) {
+        return Ok(());
     }
+    mac::check_free(
+        machines,
+        dir,
+        machines.build(&file.machine).ok().as_ref(),
+        &mac,
+    )?;
+    match &mut file.identity {
+        Some(identity) => identity.mac = mac,
+        None => file.identity = Some(Identity::new(&mac, None)),
+    }
+    Ok(())
 }
 
 /// Like `set_machine_mac`, for a change that needs the machine to have a MAC:
@@ -1246,22 +1242,19 @@ mod tests {
             subnet: None,
         };
         validate(&machines, &machine, &file).unwrap();
-        let error = set_machine_mac(
+        file.identity.as_mut().unwrap().emu_id = Some(7);
+        set_machine_mac(
             &machines,
             Path::new("/nonexistent/machine"),
             &mut file,
             Some("08:00:69:12:34:56"),
         )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("08:00:69:aa:bb:cc"), "{error}");
-        set_machine_mac(
-            &machines,
-            Path::new("/nonexistent/machine"),
-            &mut file,
-            Some("08:00:69:AA:BB:CC"),
-        )
         .unwrap();
+        let changed = file.identity.as_ref().unwrap();
+        assert_eq!(
+            (&*changed.mac, changed.emu_id),
+            ("08:00:69:12:34:56", Some(7))
+        );
         file.identity = None;
         let error = validate(&machines, &machine, &file)
             .unwrap_err()

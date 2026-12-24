@@ -131,7 +131,9 @@ Common options:
 - `--graphics`, `--graphics-slot`, `--graphics-pipes` and
   `--graphics-setting` change the graphics. See [Graphics](#graphics).
 - `--mac 08:00:69:12:34:56` sets the machine's Ethernet address. Without it,
-  `create` derives one from the emu-id.
+  `create` derives one from the emu-id. `origami net set --mac` changes it on a
+  stopped machine. If you put in an NVRAM image that holds another address, the
+  start fails and names the command that sets that one.
 - `--emu-id N` sets the machine's emu-id, 1 to 2999. Without it, `create` takes
   the lowest number that no machine beside the new one holds. 3000 to 4095 are
   reserved for harness and CI machines. QEMU builds the guest's system serial,

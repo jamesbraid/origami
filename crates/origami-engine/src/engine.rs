@@ -95,6 +95,17 @@ pub trait Engine: Send + Sync {
     /// creates, or none of them.
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()>;
 
+    /// The stores of the stopped machine in `dir` that hold its station
+    /// address, each with what it holds once that is `mac`.
+    fn with_station_address(
+        &self,
+        _dir: &Path,
+        _build: &Build,
+        _mac: &str,
+    ) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+        Ok(vec![])
+    }
+
     /// Create an empty disk of `size_mib` MiB in the engine's preferred
     /// format, at `stem` plus that format's extension, and return its path.
     /// Refuses a path that exists.

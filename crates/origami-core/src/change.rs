@@ -37,6 +37,8 @@ pub enum Change {
     /// PROM environment variables, as name and value.
     SetNvram(Vec<(String, String)>),
     SetNetwork(NetworkChange),
+    /// The machine's station address.
+    SetMac(String),
     AddForward(PortForward),
     RemoveForward(String),
     AddShare {
@@ -80,6 +82,7 @@ impl Change {
             Self::BindPort(_) | Self::UnbindPort(_) => "changing its port bindings",
             Self::SetHostGpu(_) => "changing its GPU-accelerated graphics",
             Self::SetNvram(_) => "reading or changing its NVRAM",
+            Self::SetMac(_) => "changing its station address",
             Self::SetNetwork(_) | Self::AddForward(_) | Self::RemoveForward(_) => {
                 "changing its network"
             }
@@ -144,6 +147,7 @@ pub(crate) fn apply_changes_with(
         file: read_machine(dir)?,
         dirty: false,
         store: None,
+        addressed: vec![],
         created: vec![],
         folded: vec![],
         moves: vec![],
@@ -208,6 +212,8 @@ struct Staged<'a> {
     /// The NVRAM and the machine it was read as, opened by the first step that
     /// changes it and saved last.
     store: Option<(nvram::Store, Build)>,
+    /// The stores that hold the machine's new address.
+    addressed: Vec<(PathBuf, Vec<u8>)>,
     /// Files made on the way, removed if a later step fails.
     created: Vec<PathBuf>,
     /// The writes that new images now have, dropped once the machine uses those.
@@ -319,6 +325,7 @@ impl Staged<'_> {
                 Ok(())
             }
             Change::SetNetwork(network) => self.set_network(network),
+            Change::SetMac(mac) => self.set_mac(mac),
             Change::AddForward(forward) => {
                 self.file.network.forward.push(forward.clone());
                 self.check()?;
@@ -653,6 +660,25 @@ impl Staged<'_> {
         Ok(())
     }
 
+    fn set_mac(&mut self, mac: &str) -> Result<()> {
+        let machines = self.engine.describe()?;
+        self.locks.push(origami_machine::emu_id::lock(self.dir)?);
+        origami_machine::ensure_machine_mac(&machines, self.dir, &mut self.file, Some(mac))?;
+        self.check()?;
+        let build = machines.build(&self.file.machine)?;
+        self.addressed = self.engine.with_station_address(self.dir, &build, mac)?;
+        self.report
+            .result(format!("MAC: {}", mac.to_ascii_lowercase()));
+        if origami_machine::emu_id::host_id_follows_mac(&build) {
+            self.report.push(
+                crate::Kind::Advice,
+                "The guest's host id comes from this address, so licences tied to the old one stop working.",
+            );
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
     fn set_network(&mut self, change: &NetworkChange) -> Result<()> {
         use NetworkMode::{Private, Tap, User, Vmnet};
         let mode = change.mode;
@@ -691,6 +717,10 @@ impl Staged<'_> {
             None
         };
         self.check()?;
+        if let Some(mac) = assigned.as_ref().or(change.mac.as_ref()) {
+            let build = machines.build(&self.file.machine)?;
+            self.addressed = self.engine.with_station_address(self.dir, &build, mac)?;
+        }
         if let Some(mac) = assigned {
             self.report.result(format!("assigned MAC {mac}"));
         }
@@ -859,6 +889,9 @@ impl Staged<'_> {
         };
         if let Some((store, build)) = &self.store {
             nvram::save(self.dir, build, store)?;
+        }
+        for (path, bytes) in &self.addressed {
+            nvram::write_store(path, bytes)?;
         }
         if let Some(files) = files {
             files.publish()?;

@@ -1834,10 +1834,14 @@ fn start_background_inner(
             Ok((runner_pid, eph_path))
         }
         ready::Wait::Exited(status) => {
-            let mut error = format!(
-                "machine failed to start ({status}):\n{}",
-                log_tail(log_reader, log_start)
-            );
+            let tail = log_tail(log_reader, log_start);
+            let mut error = format!("machine failed to start ({status}):\n{tail}");
+            if let Some(mac) = held_station_address(&tail) {
+                error.push_str(&format!(
+                    "\nTo use the station address its NVRAM holds: `origami net set -m '{}' --mac {mac}`",
+                    dir.display()
+                ));
+            }
             if log_path.is_file() {
                 error.push_str(&format!("\nfull log: {}", log_path.display()));
             }
@@ -2760,6 +2764,14 @@ fn check_private_launch(
 
 /// The last few lines written to the runner log since `start`, which hold
 /// QEMU's own error and the launcher's reply to it.
+/// The address in QEMU's `mac=A conflicts with the station address B that ... holds`.
+fn held_station_address(log: &str) -> Option<&str> {
+    let (_, rest) = log.split_once("conflicts with the station address ")?;
+    rest.split_whitespace()
+        .next()
+        .filter(|mac| origami_machine::valid_mac(mac))
+}
+
 fn log_tail(mut log: fs::File, start: u64) -> String {
     let mut text = Vec::new();
     let _ = std::io::Read::read_to_end(&mut log, &mut text);
@@ -3696,6 +3708,14 @@ mod tests {
         .unwrap();
         let args = launch(&file).unwrap().join(" ");
         assert_eq!(args.matches("baseio-preset").count(), 1, "{args}");
+    }
+
+    #[test]
+    fn a_start_names_the_station_address_the_nvram_holds() {
+        let log = "qemu-system-mips64: indigo: mac=08:00:69:e1:00:20 conflicts with the station \
+                   address 08:00:69:e1:00:00 that nvram0 holds; drop mac= or use a new store\n";
+        assert_eq!(held_station_address(log), Some("08:00:69:e1:00:00"));
+        assert_eq!(held_station_address("QEMU exited"), None);
     }
 
     #[test]

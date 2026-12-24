@@ -327,6 +327,14 @@ impl Engine for Listed {
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         self.fake.prepare_stores(o, proms, state)
     }
+    fn with_station_address(
+        &self,
+        dir: &Path,
+        _: &Build,
+        mac: &str,
+    ) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+        Ok(vec![(dir.join("state/nvram0.raw"), mac.into())])
+    }
     fn create_disk(&self, stem: &Path, size_mib: u64) -> Result<PathBuf> {
         self.fake.create_disk(stem, size_mib)
     }
@@ -463,6 +471,32 @@ fn what_a_module_held_comes_back_with_it() {
     let back = [remove("001i11"), i_brick("001i14")];
     change_modules(&engine, &dir, &back).unwrap();
     assert_eq!(mark(&dir, "001i14-nvram0"), Some(9));
+}
+
+#[test]
+fn a_new_address_is_in_the_nvram_once_every_change_is_made() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "fuel-1");
+    let nvram = || fs::read(dir.join("state/nvram0.raw")).unwrap();
+    let blank = nvram();
+    let refused = [
+        Change::SetMac("08:00:69:01:02:03".into()),
+        Change::RemoveShare("none".into()),
+    ];
+    apply_changes(&engine, &dir, &refused).unwrap_err();
+    assert!(nvram() == blank);
+
+    let network = origami_core::NetworkChange {
+        mode: origami_core::NetworkMode::User,
+        endpoint: None,
+        interface: None,
+        share_address: None,
+        subnet: None,
+        mac: Some("08:00:69:01:02:04".into()),
+    };
+    apply_change(&engine, &dir, &Change::SetNetwork(network)).unwrap();
+    assert_eq!(nvram(), b"08:00:69:01:02:04");
 }
 
 #[test]

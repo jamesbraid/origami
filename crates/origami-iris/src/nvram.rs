@@ -110,14 +110,27 @@ impl Kind {
 
 /// Write the factory settings into the image at `path` if the machine has
 /// never started: its settings block is still blank.
-pub fn seed(path: &Path, kind: Kind, mac: [u8; 6], console: u8) -> std::io::Result<()> {
+pub fn seed(path: &Path, kind: Kind, mac: [u8; 6], console: u8) -> origami_machine::Result<()> {
     let (at, blank, size) = kind.at();
     let mut image = std::fs::read(path)?;
     if image.len() as u64 != size || image[at..at + 250].iter().any(|&b| b != blank) {
         return Ok(());
     }
     image[at..at + 256].copy_from_slice(&block(mac, console));
-    std::fs::write(path, image)
+    origami_machine::nvram::write_store(path, &image)
+}
+
+/// `image` with the address `mac` and its other settings; none for a blank one,
+/// which gets its address when it is seeded.
+pub fn with_address(mut image: Vec<u8>, kind: Kind, mac: [u8; 6]) -> Option<Vec<u8>> {
+    let (at, blank, size) = kind.at();
+    if image.len() as u64 != size || image[at..at + 250].iter().all(|&b| b == blank) {
+        return None;
+    }
+    let block: &mut [u8; 256] = (&mut image[at..at + 256]).try_into().unwrap();
+    block[250..].copy_from_slice(&mac);
+    block[0] = checksum(block);
+    Some(image)
 }
 
 #[cfg(test)]
@@ -144,6 +157,15 @@ mod tests {
         // A guest's own settings are never overwritten.
         seed(&path, Kind::Indy, [8, 0, 0x69, 9, 9, 9], b'd').unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), image);
+        // Only the address changes when the user asks for another.
+        let changed = with_address(image.clone(), Kind::Indy, [8, 0, 0x69, 9, 9, 9]).unwrap();
+        assert_eq!(
+            changed[BLOCK + 1..BLOCK + 250],
+            image[BLOCK + 1..BLOCK + 250]
+        );
+        assert_eq!(&changed[BLOCK + 250..BLOCK + 256], &[8, 0, 0x69, 9, 9, 9]);
+        let block: [u8; 256] = changed[BLOCK..BLOCK + 256].try_into().unwrap();
+        assert_eq!(block[0], checksum(&block));
         // Without a graphics head the console is the serial line.
         std::fs::write(&path, Kind::Indy.blank()).unwrap();
         seed(&path, Kind::Indy, [8, 0, 0x69, 1, 2, 3], b'd').unwrap();

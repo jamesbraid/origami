@@ -596,7 +596,8 @@ pub fn sync_ip27_rtc(dir: &Path, build: &Build, rtc: &crate::RtcSpec) -> Result<
     Ok(())
 }
 
-fn write_store(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Replace the store at `path`; an interrupted write leaves the old one.
+pub fn write_store(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     fs::set_permissions(file.path(), fs::metadata(path)?.permissions())?;
     file.write_all(bytes)?;
@@ -605,8 +606,7 @@ fn write_store(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Replace `dir`'s store with `store`, so an interrupted write leaves the
-/// old one in place.
+/// Replace `dir`'s store with `store`.
 pub fn save(dir: &Path, build: &Build, store: &Store) -> Result<()> {
     write_store(&store_path(dir, build), store.bytes())
 }
