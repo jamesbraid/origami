@@ -77,6 +77,8 @@ Fixes:
   it on, instead of failing to start a display manager.
 - External iris: a machine runs again after `origami reset`. The CPU stayed
   halted while `info` said running.
+- External iris: a disk whose changes QEMU keeps in an overlay is refused
+  with the file's name. It started from the older base image without saying so.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

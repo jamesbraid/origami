@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -438,6 +438,33 @@ fn is_qcow2(path: &Path) -> bool {
     f.read_exact(&mut magic).is_ok() && magic == *b"QFI\xfb"
 }
 
+/// QEMU's overlay for `drive`, when it holds anything written.
+fn qemu_writes(dir: &MachineDir, drive: &origami_machine::Drive) -> Result<Option<PathBuf>> {
+    let slot = format!("{}:{}", drive.bus, drive.target);
+    for key in [format!("{slot}:{}", drive.name), slot] {
+        let path = dir
+            .resolve("state/overlays")
+            .join(origami_machine::sha256_hex(key.as_bytes()))
+            .join("disk.qcow2");
+        if !path.is_file() {
+            continue;
+        }
+        // A new qcow2's top-level table is all zeros until a cluster is written.
+        let mut file = fs::File::open(&path)?;
+        let mut header = [0u8; 48];
+        file.read_exact(&mut header)?;
+        let entries = u32::from_be_bytes(header[36..40].try_into()?);
+        let offset = u64::from_be_bytes(header[40..48].try_into()?);
+        file.seek(SeekFrom::Start(offset))?;
+        let mut table = Vec::new();
+        file.take(u64::from(entries) * 8).read_to_end(&mut table)?;
+        if table.iter().any(|&b| b != 0) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
 fn stage_disk_link(state_dir: &Path, target: u32, image: &Path, ext: &str) -> Result<PathBuf> {
     let disk_dir = state_dir.join("state").join("disks");
     fs::create_dir_all(&disk_dir)?;
@@ -627,6 +654,18 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
                     base.display()
                 )
                 .into());
+            }
+            if drive.kind == "disk" && drive.overlay {
+                if let Some(saved) = qemu_writes(inp.dir, drive)? {
+                    return Err(format!(
+                        "external iris cannot read what QEMU saved for {} in {}; run this \
+                         machine with QEMU, or convert that file to a raw image with qemu-img \
+                         and attach the copy to another machine without --overlay",
+                        drive.name,
+                        saved.display()
+                    )
+                    .into());
+                }
             }
             let use_overlay = drive.kind != "cdrom" && (inp.ephemeral || drive.overlay);
             // Symlink inside state_dir so Iris writes `.overlay`/`.dirty`/`.lock` there.
@@ -1319,6 +1358,78 @@ mod tests {
         session.control(Control::Pause).unwrap();
         session.control(Control::Reset).unwrap();
         assert_eq!(*seen.lock().unwrap(), ["machine-stop", "reset"]);
+    }
+
+    #[test]
+    fn a_disk_with_writes_in_qemus_overlay_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("disk.raw"), [0u8; 512]).unwrap();
+        let folder = dir
+            .path()
+            .join("state/overlays")
+            .join(origami_machine::sha256_hex(b"0:1"));
+        fs::create_dir_all(&folder).unwrap();
+        // A qcow2 header whose one-entry top-level table follows it.
+        let mut overlay = [0u8; 56];
+        overlay[..4].copy_from_slice(b"QFI\xfb");
+        overlay[39] = 1;
+        overlay[47] = 48;
+        fs::write(folder.join("disk.qcow2"), overlay).unwrap();
+        let file = origin200_with_disk("disk.raw", true);
+        render(dir.path(), &file).unwrap();
+        overlay[55] = 1;
+        fs::write(folder.join("disk.qcow2"), overlay).unwrap();
+        let error = render(dir.path(), &file).unwrap_err().to_string();
+        assert!(error.contains("QEMU saved for disk1"), "{error}");
+    }
+
+    fn origin200_with_disk(image: &str, overlay: bool) -> MachineFile {
+        let mut m = Machine::from_offering(
+            &catalogue::catalogue().offerings[0],
+            None,
+            None,
+            vec![],
+            Default::default(),
+        );
+        m.topology = Some("origin200".into());
+        m.product = "origin200".into();
+        m.memory.per_node_mib = 256;
+        let mut file = m.to_file();
+        file.drive.push(origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: image.into(),
+            read_only: false,
+            overlay,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
+        });
+        file
+    }
+
+    fn render(dir: &Path, file: &MachineFile) -> Result<String> {
+        let state = tempfile::tempdir().unwrap();
+        render_external_toml(&TomlInputs {
+            file,
+            spec: &resolve_profile(file)?,
+            dir: &MachineDir::new(dir),
+            state_dir: state.path(),
+            serial_a: Path::new("/s/a.sock"),
+            serial_b: Path::new("/s/b.sock"),
+            nvram_path: Path::new("/s/nvram.raw"),
+            controller_store: None,
+            prom_path: None,
+            display: false,
+            no_audio: true,
+            ephemeral: false,
+            prom_only: false,
+            rtc: None,
+            guest_stream: None,
+        })
     }
 
     #[test]
