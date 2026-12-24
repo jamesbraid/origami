@@ -54,6 +54,18 @@ origami serial wait -m my-o200 "login:" --timeout-ms 60000
 origami logs -m my-o200 -s serial -f
 ```
 
+`serial wait` takes one or more literal patterns and returns at the first to
+appear, naming it. A boot script can wait for a login prompt or a panic:
+
+```sh
+origami serial wait -m my-o200 "login:" "PANIC:" --timeout-ms 300000
+```
+
+It also returns as soon as the machine ends, or at once if it already has, and
+says how (for instance, that the guest powered off). The exit status is 0 for a
+match, 3 for a timeout, 4 when the machine ended, 2 for bad usage and 1 for any
+other error. A machine started by an earlier origami takes one pattern at a time.
+
 For full OS driving, use `origami guest`:
 
 ```sh

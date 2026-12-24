@@ -2,9 +2,10 @@
 //! stop` through the control socket, with the fallbacks for a runner that
 //! is gone and for a record an older origami wrote.
 
-use origami_machine::control::{is_locked, read, Record};
+use origami_machine::control::{is_locked, read, read_exit, Exit, Record};
 use origami_machine::Result;
-use origami_protocol::{Client, ConsoleData, Event, Request};
+pub use origami_protocol::Patterns;
+use origami_protocol::{Client, ClientError, ConsoleData, ErrorKind, Event, Request};
 use origami_qemu::control as qemu;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
@@ -593,40 +594,132 @@ pub fn serial_send_line(dir: &Path, line: &str, data: &str) -> Result<()> {
     )
 }
 
+/// The ways a serial wait ends without a match that a script must tell apart.
+#[derive(Debug)]
+pub enum WaitFailure {
+    TimedOut,
+    /// With the runner's note of how it ended, when it left one.
+    Ended(Option<Exit>),
+}
+
+impl std::fmt::Display for WaitFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            WaitFailure::TimedOut => "serial wait: the pattern did not appear",
+            WaitFailure::Ended(_) => "serial wait: the machine ended",
+        })
+    }
+}
+
+impl std::error::Error for WaitFailure {}
+
 /// Wait until `pattern` appears on the guest console or `timeout_ms` elapses.
 pub fn serial_wait(
     dir: &Path,
-    pattern: &str,
+    pattern: impl Into<Patterns>,
     timeout_ms: u64,
     since: Option<u64>,
 ) -> Result<serde_json::Value> {
     serial_wait_line(dir, "", pattern, timeout_ms, since)
 }
 
-/// Wait until `pattern` appears on a named serial line or `timeout_ms` elapses.
+/// Wait until one of the patterns appears on a named serial line, `timeout_ms`
+/// elapses or the machine ends. The reply names the pattern that matched.
 pub fn serial_wait_line(
     dir: &Path,
     line: &str,
-    pattern: &str,
+    pattern: impl Into<Patterns>,
     timeout_ms: u64,
     since: Option<u64>,
 ) -> Result<serde_json::Value> {
-    let record = read(dir)?;
+    let pattern = pattern.into();
+    // With no runner to ask, a locked machine may be the next run starting and
+    // one with no note has not run.
+    let ended = || -> Option<origami_machine::Error> {
+        let exit = (!is_locked(dir).unwrap_or(true)).then(|| read_exit(dir))??;
+        Some(WaitFailure::Ended(Some(exit)).into())
+    };
+    let record = match read(dir) {
+        Ok(record) => record,
+        Err(error) => return Err(ended().unwrap_or(error)),
+    };
     let timeout = Duration::from_millis(timeout_ms.saturating_add(5_000));
     let mut client = Client::connect_endpoint(
         record.control_port,
         record.control_socket.as_deref(),
         timeout,
     )
-    .map_err(|_| "the machine's runner does not answer")?;
-    client
-        .call_data(&Request::WaitSerial {
-            line: line.to_owned(),
-            pattern: pattern.to_owned(),
-            timeout_ms,
-            since,
-        })
-        .map_err(|e| format!("serial wait: {e}").into())
+    .map_err(|_| ended().unwrap_or_else(|| "the machine's runner does not answer".into()))?;
+    let reply = client.call(&Request::WaitSerial {
+        line: line.to_owned(),
+        pattern: pattern.clone(),
+        timeout_ms,
+        since,
+    });
+    let error = match reply {
+        Ok(reply) if reply.ok => {
+            let mut data = reply.data.unwrap_or_default();
+            // A runner from an earlier version does not name the match.
+            if let Patterns::One(pattern) = pattern {
+                data["pattern"] = pattern.into();
+            }
+            return Ok(data);
+        }
+        Ok(reply) => {
+            let kind = reply.kind.unwrap_or(ErrorKind::Other);
+            if kind == ErrorKind::NotRunning {
+                let note = reply
+                    .data
+                    .and_then(|note| serde_json::from_value(note).ok());
+                return Err(WaitFailure::Ended(note.or_else(|| late_exit_note(dir))).into());
+            }
+            ClientError::Remote {
+                kind,
+                message: reply.error.unwrap_or_else(|| "request failed".into()),
+            }
+        }
+        Err(error) => error,
+    };
+    match &error {
+        ClientError::Remote {
+            kind: ErrorKind::Timeout,
+            ..
+        } => return Err(WaitFailure::TimedOut.into()),
+        ClientError::Remote {
+            kind: ErrorKind::BadRequest,
+            message,
+        } if message.contains("expected a string") => {
+            return Err(
+                "serial wait: this machine was started by an earlier origami, \
+                        which waits for one pattern only; restart it to wait for several"
+                    .into(),
+            )
+        }
+        ClientError::Remote {
+            kind: ErrorKind::Io,
+            ..
+        }
+        | ClientError::Io(_)
+        | ClientError::Closed
+            if !is_locked(dir).unwrap_or(true) =>
+        {
+            return Err(WaitFailure::Ended(read_exit(dir)).into())
+        }
+        _ => {}
+    }
+    Err(format!("serial wait: {error}").into())
+}
+
+/// A runner from an earlier version does not send its note, which it writes a
+/// moment after the console closes and before it lets go of the lock.
+fn late_exit_note(dir: &Path) -> Option<Exit> {
+    for _ in 0..100 {
+        if read_exit(dir).is_some() || !is_locked(dir).unwrap_or(true) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    read_exit(dir)
 }
 
 /// List live peripheral port bindings on a running machine.

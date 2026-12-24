@@ -22,6 +22,7 @@ mod networks;
 mod pipes;
 mod processor;
 mod runner;
+mod serial_wait;
 mod shares;
 mod snapshot;
 mod stop;

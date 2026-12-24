@@ -13,7 +13,7 @@ use crate::http::{
     decode_component, write_chunk, write_response, write_response_with_headers, write_sse_event,
     write_sse_head, HttpError, HttpReader, HttpRequest,
 };
-use crate::message::{ErrorKind, Event, PingData, Reply, Request, Verb, PROTOCOL};
+use crate::message::{ErrorKind, Event, Patterns, PingData, Reply, Request, Verb, PROTOCOL};
 use crate::openapi;
 use crate::Stream;
 
@@ -701,7 +701,7 @@ struct SerialSendBody {
 
 #[derive(Deserialize)]
 struct WaitSerialBody {
-    pattern: String,
+    pattern: Patterns,
     timeout_ms: u64,
     #[serde(default)]
     since: Option<u64>,

@@ -23,7 +23,8 @@ pub use client::{Client, ClientError};
 pub use frame::{RawStream, RawWriter};
 pub use http::{write_response, HttpError, HttpReader, HttpRequest, HttpResponse, MAX_BODY_BYTES};
 pub use message::{
-    BootOffsetData, ConsoleData, ErrorKind, Event, PingData, Reply, Request, Verb, PROTOCOL,
+    BootOffsetData, ConsoleData, ErrorKind, Event, Patterns, PingData, Reply, Request, Verb,
+    PROTOCOL,
 };
 pub use server::{
     Conn, DebugHangParams, DebugMemParams, DebugRawParams, DebugTranslateParams, EventSender,

@@ -101,6 +101,45 @@ impl Verb {
     }
 }
 
+/// What `wait-serial` looks for. One pattern stays a plain string on the wire,
+/// which a runner from an earlier version reads; a list is refused by it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Patterns {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Patterns {
+    pub fn as_slice(&self) -> &[String] {
+        match self {
+            Patterns::One(pattern) => std::slice::from_ref(pattern),
+            Patterns::Many(patterns) => patterns,
+        }
+    }
+}
+
+impl From<&str> for Patterns {
+    fn from(pattern: &str) -> Self {
+        Patterns::One(pattern.to_owned())
+    }
+}
+
+impl From<&String> for Patterns {
+    fn from(pattern: &String) -> Self {
+        Patterns::One(pattern.clone())
+    }
+}
+
+impl From<Vec<String>> for Patterns {
+    fn from(mut patterns: Vec<String>) -> Self {
+        match patterns.len() {
+            1 => Patterns::One(patterns.remove(0)),
+            _ => Patterns::Many(patterns),
+        }
+    }
+}
+
 fn zero() -> u32 {
     0
 }
@@ -132,7 +171,7 @@ pub enum Request {
     WaitSerial {
         #[serde(default)]
         line: String,
-        pattern: String,
+        pattern: Patterns,
         timeout_ms: u64,
         #[serde(default)]
         since: Option<u64>,

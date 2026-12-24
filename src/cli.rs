@@ -571,9 +571,15 @@ pub enum SerialAction {
         line: Option<String>,
     },
     /// Wait until a pattern appears on a running guest's serial console
+    #[command(after_help = "\
+Exit status: 0 a pattern matched, 3 timed out, 4 the machine ended, 2 bad
+usage, 1 any other error.
+
+Example: origami serial wait -m o200 'login:' 'PANIC:'")]
     Wait {
-        /// Text to wait for, matched literally
-        pattern: String,
+        /// Text to wait for, matched literally; the first to appear wins
+        #[arg(required = true, value_name = "PATTERN")]
+        patterns: Vec<String>,
         /// Serial line (default: primary console)
         #[arg(short = 'l', long, value_name = "UART")]
         line: Option<String>,

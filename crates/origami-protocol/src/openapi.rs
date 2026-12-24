@@ -124,11 +124,11 @@ pub fn schema() -> Value {
             },
             "/v1/serial/{line}/wait": {
                 "post": {
-                    "summary": "Wait for a literal pattern on a serial line",
+                    "summary": "Wait for the first of one or more literal patterns on a serial line",
                     "parameters": [
                         { "name": "line", "in": "path", "required": true, "schema": { "type": "string" } }
                     ],
-                    "responses": { "200": { "description": "Reply envelope with matched offset" } }
+                    "responses": { "200": { "description": "Reply envelope with the matched pattern and offset" } }
                 }
             },
             "/v1/serial/{line}/lease": {

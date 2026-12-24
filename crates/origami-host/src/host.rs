@@ -19,7 +19,7 @@ use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Default line alias when a caller omits the UART name.
 const LINE: &str = "console";
@@ -97,6 +97,20 @@ struct StatusPorts {
     control: u16,
     console: u16,
     qmp: u16,
+}
+
+/// The note of how the run ended, which follows the console's end by a moment.
+fn exit_note(dir: &Path) -> Option<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(exit) = origami_machine::control::read_exit(dir) {
+            return Some(json!(exit));
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 pub struct Host {
@@ -726,15 +740,25 @@ impl Host {
                     .broker
                     .reader_at(since.unwrap_or(target.broker.ring().head()));
                 self.link_ensure_line(&target)?;
-                match reader.wait_for(pattern.as_bytes(), Duration::from_millis(timeout_ms)) {
-                    crate::broker::WaitResult::Found(offset) => ok(Reply::data(
-                        json!({ "line": target.name, "offset": offset }),
-                    )),
-                    crate::broker::WaitResult::Timeout => {
+                let patterns = pattern.as_slice();
+                if patterns.is_empty() {
+                    return ok(Reply::err(ErrorKind::BadRequest, "no pattern to wait for"));
+                }
+                let bytes: Vec<&[u8]> = patterns.iter().map(|p| p.as_bytes()).collect();
+                match reader.wait_for_any(&bytes, Duration::from_millis(timeout_ms)) {
+                    (crate::broker::WaitResult::Found(offset), n) => ok(Reply::data(json!({
+                        "line": target.name,
+                        "offset": offset,
+                        "pattern": patterns[n],
+                    }))),
+                    (crate::broker::WaitResult::Timeout, _) => {
                         ok(Reply::err(ErrorKind::Timeout, "the pattern did not appear"))
                     }
-                    crate::broker::WaitResult::Eof => {
-                        ok(Reply::err(ErrorKind::NotRunning, "the console ended"))
+                    (crate::broker::WaitResult::Eof, _) => {
+                        // Sent here because an ephemeral run's note is deleted with its directory.
+                        let mut reply = Reply::err(ErrorKind::NotRunning, "the console ended");
+                        reply.data = self.dir.as_deref().and_then(exit_note);
+                        ok(reply)
                     }
                 }
             }

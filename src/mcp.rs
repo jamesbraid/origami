@@ -6,7 +6,7 @@
 use crate::disk;
 use crate::guest_interact;
 use origami_debug::{decode_crash, ElfImage};
-use origami_host::client;
+use origami_host::client::{self, Patterns};
 use origami_host::serial_xfer::encode_base64;
 use origami_machine::Result;
 use serde_json::{json, Value};
@@ -358,7 +358,10 @@ impl McpServer {
                 Ok(text_result(&json!({ "sent": data.len() })))
             }
             "wait" => {
-                let pattern = req_str(args, "pattern")?;
+                let pattern: Patterns = match args.get("pattern") {
+                    Some(Value::Array(_)) => serde_json::from_value(args["pattern"].clone())?,
+                    _ => req_str(args, "pattern")?.into(),
+                };
                 let timeout_ms = args
                     .get("timeout_ms")
                     .and_then(Value::as_u64)
@@ -367,11 +370,15 @@ impl McpServer {
                     .get("since")
                     .and_then(Value::as_u64)
                     .or_else(|| self.console_cursors.get(&cursor_key).copied());
-                let data =
-                    client::serial_wait_line(&control_dir, line, pattern, timeout_ms, since)?;
+                let data = client::serial_wait_line(&control_dir, line, pattern, timeout_ms, since)
+                    .map_err(|error| match error.downcast_ref() {
+                        Some(failure) => crate::wait_failure_text(failure).into(),
+                        None => error,
+                    })?;
                 if let Some(offset) = data.get("offset").and_then(Value::as_u64) {
+                    let matched = data["pattern"].as_str().map_or(0, str::len);
                     self.console_cursors
-                        .insert(cursor_key, offset.saturating_add(pattern.len() as u64));
+                        .insert(cursor_key, offset.saturating_add(matched as u64));
                 }
                 Ok(text_result(&data))
             }
@@ -773,7 +780,10 @@ pub fn tool_schemas() -> Value {
                     "machine": { "type": "string" },
                     "line": { "type": "string" },
                     "data": { "type": "string" },
-                    "pattern": { "type": "string" },
+                    "pattern": {
+                        "description": "wait: literal text, or a list of which the first to appear wins",
+                        "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+                    },
                     "since": { "type": "integer" },
                     "max": { "type": "integer" },
                     "timeout_ms": { "type": "integer" },

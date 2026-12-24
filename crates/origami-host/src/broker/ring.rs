@@ -255,8 +255,15 @@ impl Reader {
     /// Read until `pattern` has appeared, leaving the reader just past it, or
     /// the time is up. Bytes dropped along the way break a match spanning them.
     pub fn wait_for(&mut self, pattern: &[u8], timeout: Duration) -> WaitResult {
+        self.wait_for_any(&[pattern], timeout).0
+    }
+
+    /// `wait_for` for whichever of `patterns` the output completes first; the
+    /// index says which, when one was found.
+    pub fn wait_for_any(&mut self, patterns: &[&[u8]], timeout: Duration) -> (WaitResult, usize) {
         let deadline = Instant::now() + timeout;
-        let keep = pattern.len().saturating_sub(1);
+        let longest = patterns.iter().map(|p| p.len()).max().unwrap_or(0);
+        let keep = longest.saturating_sub(1);
         let mut window: Vec<u8> = Vec::new();
         let mut chunk = vec![0u8; 8192];
         loop {
@@ -267,20 +274,25 @@ impl Reader {
             }
             if o.n > 0 {
                 window.extend_from_slice(&chunk[..o.n]);
-                if let Some(i) = find(&window, pattern) {
+                let first = patterns
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(n, p)| Some((find(&window, p)? + p.len(), n)))
+                    .min();
+                if let Some((past, n)) = first {
                     // Leave the reader just past the match, so the next step
                     // still sees what the guest printed after it.
-                    let end = self.offset - (window.len() - (i + pattern.len())) as u64;
+                    let end = self.offset - (window.len() - past) as u64;
                     self.offset = end;
-                    return WaitResult::Found(end);
+                    return (WaitResult::Found(end), n);
                 }
                 if window.len() > keep {
                     window.drain(..window.len() - keep);
                 }
             } else if o.eof {
-                return WaitResult::Eof;
+                return (WaitResult::Eof, 0);
             } else if Instant::now() >= deadline {
-                return WaitResult::Timeout;
+                return (WaitResult::Timeout, 0);
             }
         }
     }

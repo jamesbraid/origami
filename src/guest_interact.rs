@@ -347,7 +347,7 @@ sleep_ms = 25
                     Request::WaitSerial { pattern, since, .. } => {
                         let b = self.buf.lock().unwrap();
                         let s = since.unwrap_or(0) as usize;
-                        match b[s.min(b.len())..].find(&pattern) {
+                        match b[s.min(b.len())..].find(&pattern.as_slice()[0]) {
                             Some(rel) => Outcome::Reply(Reply::data(json!({
                                 "line": "console",
                                 "offset": (s + rel) as u64,

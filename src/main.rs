@@ -13,6 +13,7 @@ use cli::{
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
 use origami_engine::Engine;
+use origami_host::client::WaitFailure;
 use origami_iris::{IrisEngine, ServeOptions};
 use origami_machine::{control, graphics, install, shares, Result};
 use origami_qemu::{runtime, verify_android_launch_contract, AndroidLaunchContract, QemuEngine};
@@ -49,15 +50,31 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            // 1 is any other error and 2 bad usage, which clap reports.
+            let (text, status) = match error.downcast_ref::<WaitFailure>() {
+                Some(failure @ WaitFailure::TimedOut) => (failure.to_string(), 3),
+                Some(failure @ WaitFailure::Ended(_)) => (wait_failure_text(failure), 4),
+                None => (error.to_string(), 1),
+            };
             if json_out {
-                let text = json!({ "ok": false, "error": error.to_string() });
+                let text = json!({ "ok": false, "error": text });
                 eprintln!("{text}");
             } else {
-                eprintln!("origami: {error}");
+                eprintln!("origami: {text}");
             }
-            ExitCode::FAILURE
+            ExitCode::from(status)
         }
     }
+}
+
+/// A failed serial wait, saying how the machine ended if it did.
+fn wait_failure_text(failure: &WaitFailure) -> String {
+    let WaitFailure::Ended(exit) = failure else {
+        return failure.to_string();
+    };
+    let report = Status::Stopped(exit.clone()).report();
+    let how = report.lines.first().map_or("stopped", |l| l.text.as_str());
+    format!("serial wait: the machine {how}")
 }
 
 /// Print what an operation had to say, warnings on the error stream.
@@ -1839,7 +1856,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     emit(&Report::one("sent"), json_out);
                 }
                 SerialAction::Wait {
-                    pattern,
+                    patterns,
                     line,
                     timeout_ms,
                     since,
@@ -1847,14 +1864,18 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     let data = origami_host::client::serial_wait_line(
                         &target.control_dir,
                         line.as_deref().unwrap_or(""),
-                        &pattern,
+                        patterns,
                         timeout_ms,
                         since,
                     )?;
                     if json_out {
                         emit_json(&data);
                     } else if let Some(offset) = data["offset"].as_u64() {
-                        println!("matched at offset {offset}");
+                        match data["pattern"].as_str() {
+                            Some(pattern) => println!("matched at offset {offset}: {pattern}"),
+                            // An earlier runner, asked by an earlier client.
+                            None => println!("matched at offset {offset}"),
+                        }
                     }
                 }
                 SerialAction::Put {

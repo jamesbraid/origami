@@ -109,7 +109,7 @@ impl SerialChannel for ClientSerialChannel {
             .client
             .call_data(&Request::WaitSerial {
                 line: self.line.clone(),
-                pattern: pattern.to_owned(),
+                pattern: pattern.into(),
                 timeout_ms: timeout.as_millis().min(u64::MAX as u128) as u64,
                 since: Some(since),
             })

@@ -3,6 +3,9 @@
 ## Unreleased
 
 New:
+- `serial wait` takes several patterns and reports which appeared first. It
+  exits 3 on a timeout and 4 when the machine ends, saying how, where both
+  used to exit 1.
 - O2: guest time follows your computer's clock. It ran two to four times
   fast. It can still fall behind while your computer is too busy to keep up.
   A machine made with an earlier version keeps its old clock setting, so set
