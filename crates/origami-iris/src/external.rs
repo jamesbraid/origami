@@ -344,7 +344,6 @@ pub struct ExternalOptions {
     pub no_audio: bool,
     pub ephemeral: bool,
     pub prom_only: bool,
-    pub rtc: Option<String>,
     pub gdb_port: Option<u16>,
     /// Optional network switch guest stream (`unix:...` or `tcp:...`).
     pub guest_stream: Option<String>,
@@ -510,36 +509,6 @@ fn stage_disk_link(state_dir: &Path, target: u32, image: &Path, ext: &str) -> Re
     Ok(link)
 }
 
-/// Parse an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[Z]`) into seconds since Unix epoch.
-fn parse_iso8601_utc(raw: &str) -> Option<i64> {
-    let s = raw.trim().strip_suffix('Z').unwrap_or(raw.trim());
-    let (date, time) = s.split_once('T')?;
-    let mut d = date.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: u32 = d.next()?.parse().ok()?;
-    let day: u32 = d.next()?.parse().ok()?;
-    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let mut t = time.split(':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let min: i64 = t.next()?.parse().ok()?;
-    let sec_str = t.next()?;
-    let sec: i64 = sec_str.split('.').next()?.parse().ok()?;
-    if !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=60).contains(&sec) {
-        return None;
-    }
-    // Howard Hinnant's civil-from-days inverse.
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let m = i64::from(month);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
-}
-
 pub struct TomlInputs<'a> {
     pub file: &'a MachineFile,
     pub spec: &'a ProfileSpec,
@@ -554,7 +523,6 @@ pub struct TomlInputs<'a> {
     pub no_audio: bool,
     pub ephemeral: bool,
     pub prom_only: bool,
-    pub rtc: Option<&'a str>,
     pub guest_stream: Option<&'a str>,
 }
 
@@ -621,17 +589,6 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
         }
     } else if inp.spec.allows_no_graphics {
         writeln!(t, "\n[graphics]\nboard = \"none\"")?;
-    }
-
-    if let Some(rtc) = inp.rtc {
-        if !matches!(rtc, "host" | "vm") {
-            let target = parse_iso8601_utc(rtc)
-                .ok_or_else(|| format!("invalid --rtc ISO-8601 timestamp: {rtc}"))?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64);
-            writeln!(t, "\n[rtc_offset]\nseconds = {}", target - now)?;
-        }
     }
 
     match (
@@ -1058,7 +1015,6 @@ pub fn launch(
         no_audio: opts.no_audio,
         ephemeral: opts.ephemeral,
         prom_only: opts.prom_only,
-        rtc: opts.rtc.as_deref(),
         guest_stream: opts.guest_stream.as_deref(),
     })?;
     let config_path = state_dir.join("state/iris.toml");
@@ -1345,7 +1301,6 @@ mod tests {
             no_audio: true,
             ephemeral: true,
             prom_only: false,
-            rtc: Some("2005-01-01T00:00:00Z"),
             guest_stream: None,
         })
         .unwrap();
@@ -1354,7 +1309,6 @@ mod tests {
         assert!(text.contains("serial_socket_a = \"/s/a.sock\""), "{text}");
         assert!(text.contains("serial_socket_b = \"/s/b.sock\""), "{text}");
         assert!(text.contains("overlay = true"), "{text}");
-        assert!(text.contains("[rtc_offset]"), "{text}");
         assert!(
             !text.contains(&raw.display().to_string()),
             "ephemeral must symlink into state_dir"
@@ -1469,7 +1423,6 @@ mod tests {
             no_audio: true,
             ephemeral: false,
             prom_only: false,
-            rtc: None,
             guest_stream: None,
         })
     }
@@ -1505,14 +1458,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_monitor_port_and_iso8601() {
+    fn parses_the_monitor_port() {
         assert_eq!(
             parse_monitor_port("Monitor listening on 127.0.0.1:41234"),
             Some(41234)
         );
         assert_eq!(parse_monitor_port("other line"), None);
-        assert_eq!(parse_iso8601_utc("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_iso8601_utc("2000-01-01T00:00:00Z"), Some(946_684_800));
     }
 
     #[test]

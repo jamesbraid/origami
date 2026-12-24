@@ -792,6 +792,30 @@ fn iris_only_presets_are_listed_when_iris_can_run_them() {
 }
 
 #[test]
+fn qemu_clock_options_are_refused_on_iris() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    for (option, verb) in [
+        (["--icount", "3"], &["run", "-m", path][..]),
+        (["--rtc", "2001-01-01T00:00:00Z"], &["run", "-m", path]),
+        (["--rtc", "vm"], &["serve", path]),
+    ] {
+        let output = support::origami(root)
+            .args(verb)
+            .args(["--engine", "iris", "--iris", "no-such-iris"])
+            .args(option)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{option:?}");
+        let refusal = format!("{} does not apply to the iris engine", option[0]);
+        assert!(stderr.contains(&refusal), "{stderr}");
+    }
+}
+
+#[test]
 fn serial_send_can_press_return() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();

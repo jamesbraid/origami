@@ -81,6 +81,8 @@ Fixes:
   with the file's name. It started from the older base image without saying so.
 - External iris, Origin 200, Origin 2000 and Onyx2: PROM settings saved under
   iris are kept, and QEMU sees them. Each start overwrote them with QEMU's.
+- `origami run` on iris refuses `--icount` and `--rtc`. They are QEMU's clock
+  settings and iris did not act on them.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

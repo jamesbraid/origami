@@ -452,6 +452,17 @@ fn resolve_iris_bin(flag: Option<&Path>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// `--icount` and `--rtc` set QEMU's clock; neither iris acts on them.
+fn refuse_qemu_clock(icount: bool, rtc: Option<&str>) -> Result<()> {
+    if icount {
+        return Err("--icount does not apply to the iris engine".into());
+    }
+    if rtc.is_some() {
+        return Err("--rtc does not apply to the iris engine".into());
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn serve_external_iris(
     dir: &Path,
@@ -465,7 +476,6 @@ fn serve_external_iris(
     ephemeral: bool,
     ephemeral_dir: Option<&Path>,
     prom_only: bool,
-    rtc: Option<&str>,
     gdb_port: Option<u16>,
     extra_args: &[String],
 ) -> Result<()> {
@@ -500,7 +510,6 @@ fn serve_external_iris(
         no_audio,
         ephemeral: is_ephemeral,
         prom_only,
-        rtc: rtc.map(str::to_owned),
         gdb_port,
         guest_stream,
         extra_args: extra_args.to_vec(),
@@ -1049,6 +1058,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             if iris && iris_bin.is_none() && !args.engine_args.is_empty() {
                 return Err("--engine-arg does not apply to the linked-in iris engine".into());
             }
+            if iris {
+                refuse_qemu_clock(args.icount.is_some(), args.rtc.as_deref())?;
+            }
             if !json_out {
                 match display {
                     runtime::Display::Vnc { port } => {
@@ -1143,7 +1155,6 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         args.ephemeral,
                         None,
                         args.prom_only,
-                        args.rtc.as_deref(),
                         args.gdb,
                         &args.engine_args,
                     )?;
@@ -1256,6 +1267,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 })?;
             }
             if effective_engine == origami_iris::ENGINE {
+                refuse_qemu_clock(args.icount.is_some(), args.rtc.as_deref())?;
                 let display = args.display.resolve(!file.pipe.is_empty())?;
                 if let Some(bin) = &iris_bin {
                     return serve_external_iris(
@@ -1270,7 +1282,6 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         args.ephemeral,
                         args.ephemeral_dir.as_deref(),
                         args.prom_only,
-                        args.rtc.as_deref(),
                         args.gdb,
                         &args.engine_args,
                     );
