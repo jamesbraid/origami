@@ -11,6 +11,7 @@
 #   ORIGAMI_PRODUCT=/path/to/product   an extracted product archive; its runner, QEMU
 #                                      and instigator are copied in so machines can run
 #   ORIGAMI_DEFAULT_LIBRARY=DIR        the library folder the app opens unless told otherwise
+#   ORIGAMI_FFI_LIBRARY=/path/liborigami_ffi.dylib   use this library instead of building one
 #   ORIGAMI_FFI_FEATURES=fake          build the fake engine instead of QEMU (the
 #                                      self-test the nightly job runs)
 set -eu
@@ -32,12 +33,15 @@ if [[ -n $features ]]; then
     # The header carries the fake engine's functions (and the self-test's hooks) only under ORIGAMI_FAKE.
     [[ $features == *fake* ]] && swift_defines=(-D FAKE -Xcc -DORIGAMI_FAKE)
 fi
-cargo build --release -p origami-ffi $cargo_features --lib ${target:+--target=$target}
-dylib=$CARGO_TARGET_DIR/${target:+$target/}release/liborigami_ffi.dylib
+dylib=${ORIGAMI_FFI_LIBRARY:-}
+if [[ -z $dylib ]]; then
+    cargo build --release -p origami-ffi $cargo_features --lib ${target:+--target=$target}
+    dylib=$CARGO_TARGET_DIR/${target:+$target/}release/liborigami_ffi.dylib
+fi
 gen=$out/gen; rm -rf $gen; mkdir -p $gen
 bindgen=(--release $cargo_features)
-# It only reads the library. A cross build has to compile it for the host, so make it small and unoptimised.
-[[ -n $target ]] && bindgen=(--no-default-features --features fake)
+# It only reads the library. Where the build above left no generator to reuse, make a small unoptimised one.
+[[ -n $target || -n ${ORIGAMI_FFI_LIBRARY:-} ]] && bindgen=(--no-default-features --features fake)
 cargo run -q -p origami-ffi $bindgen --bin uniffi-bindgen -- \
     generate --library $dylib --language swift --out-dir $gen
 

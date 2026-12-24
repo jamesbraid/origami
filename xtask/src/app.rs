@@ -164,23 +164,27 @@ fn macos(product: &Product, target: Option<&str>) -> Result<()> {
             .join("share/origami/licenses/THIRD_PARTY_NOTICES"),
     );
     // The runner hosts iris machines, which the command-line package's does not.
-    let mut runner = cargo(&[
+    // One command builds it and the app's library, so the crates they share build once.
+    let mut build = cargo(&[
         "build",
         "--release",
         "--locked",
+        "-p",
+        "origami-ffi",
+        "-p",
+        "origami",
+        "--lib",
         "--bin",
         "origami",
         "--features",
-        "iris",
+        "origami-ffi/iris,origami/iris",
     ]);
-    runner.args(target.iter().flat_map(|t| ["--target", t]));
-    run(runner)?;
-    archive::copy_file(
-        &target_dir()
-            .join(target.unwrap_or_default())
-            .join("release/origami"),
-        &product.stage.join("bin/origami"),
-    )?;
+    build.args(target.iter().flat_map(|t| ["--target", t]));
+    run(build)?;
+    let built = target_dir()
+        .join(target.unwrap_or_default())
+        .join("release");
+    archive::copy_file(&built.join("origami"), &product.stage.join("bin/origami"))?;
     let work = target_dir().join("dist").join(product.platform);
     let app = work.join("Origami.app");
     let _ = fs::remove_dir_all(&app);
@@ -190,7 +194,7 @@ fn macos(product: &Product, target: Option<&str>) -> Result<()> {
         // build.sh copies bin/, libexec/ and share/ in; the app is not named
         // Origami, as macOS file names ignore case.
         .env("ORIGAMI_PRODUCT", product.stage)
-        .env("ORIGAMI_FFI_FEATURES", "iris")
+        .env("ORIGAMI_FFI_LIBRARY", built.join("liborigami_ffi.dylib"))
         .env("ORIGAMI_TARGET", target.unwrap_or_default())
         .env("CARGO_TARGET_DIR", target_dir());
     run(build)?;
