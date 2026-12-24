@@ -20,8 +20,10 @@ Opening the stub does not pause the guest. Attaching gdb does, and `detach` or
 killed or fails to connect properly, the guest stays paused: run
 `origami debug resume`. Do not use gdb's `kill`, which ends the machine.
 
-Pass `--elf` with the guest's kernel. Without it gdb may reject the 64-bit
-registers of a running IRIX.
+Pass `--elf` with the guest's kernel to get symbols. Without it, `debug gdb`
+tells gdb the guest is big-endian 64-bit MIPS, so registers and memory still
+work, and `--print` prints those `set` commands before the `target` line. Give
+memory addresses in full: `0xffffffff81003150`, not `0x81003150`.
 
 iris cannot open a stub on a running machine.
 

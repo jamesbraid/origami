@@ -2615,14 +2615,19 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 DebugAction::Gdb { elf, print } => {
                     let port = origami_host::client::debug_gdb(&target.control_dir)?;
                     let target_cmd = format!("target remote 127.0.0.1:{port}");
+                    let setup = gdb_setup(elf.is_some());
                     if print {
                         if json_out {
                             emit_json(&json!({
                                 "gdb_port": port,
                                 "connect": target_cmd,
+                                "setup": setup,
                                 "elf": elf.as_ref().map(|p| p.display().to_string()),
                             }));
                         } else {
+                            for line in setup {
+                                println!("{line}");
+                            }
                             println!("{target_cmd}");
                         }
                         return Ok(());
@@ -2635,7 +2640,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     if let Some(path) = &elf {
                         cmd.arg(path);
                     }
-                    cmd.args(["-ex", &target_cmd]);
+                    for line in setup.iter().copied().chain([target_cmd.as_str()]) {
+                        cmd.args(["-ex", line]);
+                    }
                     let status = cmd.status()?;
                     if !status.success() {
                         std::process::exit(status.code().unwrap_or(1));
@@ -2759,6 +2766,20 @@ fn mips_gdb(usable: impl Fn(&str) -> bool) -> Option<&'static str> {
     ["gdb-multiarch", "gdb"].into_iter().find(|b| usable(b))
 }
 
+/// What gdb must be told before it connects. An ELF says it; without one gdb
+/// assumes 32-bit registers and drops the connection with the guest paused.
+fn gdb_setup(has_elf: bool) -> &'static [&'static str] {
+    if has_elf {
+        &[]
+    } else {
+        &[
+            "set architecture mips:isa64",
+            "set mips abi n64",
+            "set endian big",
+        ]
+    }
+}
+
 /// A gdb built without MIPS fails to connect with an unreadable register error.
 fn debugs_mips(gdb: &str) -> bool {
     std::process::Command::new(gdb)
@@ -2796,7 +2817,7 @@ fn find_ssh_host_port(status: &Value, guest_port: u16) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cli, find_ssh_host_port, mips_gdb, serve_runtime};
+    use super::{cli, find_ssh_host_port, gdb_setup, mips_gdb, serve_runtime};
     use clap::Parser;
     use serde_json::json;
 
@@ -2814,6 +2835,19 @@ mod tests {
         assert_eq!(mips_gdb(|b| b == "gdb"), Some("gdb"));
         assert_eq!(mips_gdb(|_| true), Some("gdb-multiarch"));
         assert_eq!(mips_gdb(|_| false), None);
+    }
+
+    #[test]
+    fn gdb_without_an_elf_is_told_the_guest_is_big_endian_64_bit() {
+        assert_eq!(
+            gdb_setup(false),
+            [
+                "set architecture mips:isa64",
+                "set mips abi n64",
+                "set endian big"
+            ]
+        );
+        assert!(gdb_setup(true).is_empty());
     }
 
     #[test]
