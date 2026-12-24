@@ -345,6 +345,15 @@ fn mcp_stdio_exercises_all_seven_tools_end_to_end() {
         .unwrap()
         .contains("\"verdict\": \"hung\""));
 
+    let gdb = rpc(
+        "tools/call",
+        json!({ "name": "origami_debug", "arguments": { "action": "gdb", "machine": m } }),
+    );
+    let gdb: Value =
+        serde_json::from_str(gdb["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gdb["connect"], "target remote 127.0.0.1:12345", "{gdb}");
+    assert_eq!(gdb["setup"][0], "set architecture mips:isa64", "{gdb}");
+
     // 7. origami_disk (offline fixture)
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/machines/disk-irix-6.5.30.img");

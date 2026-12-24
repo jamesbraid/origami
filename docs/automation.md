@@ -134,12 +134,14 @@ seven domain-grouped tools:
 | `origami_guest` | `state`, `boot`, `exec`, `cp` |
 | `origami_screen` | `shot`, `pixel`, `wait` |
 | `origami_input` | `steps` array (`move`, `click`, `drag`, `key`, `type`, `wait_ms`, `wait_quiet`) |
-| `origami_debug` | `status`, `pause`, `resume`, `regs`, `mem`, `tlb`, `jit`, `hang`, `sym`, `crash`, `raw` |
+| `origami_debug` | `status`, `pause`, `resume`, `regs`, `mem`, `tlb`, `jit`, `hang`, `sym`, `crash`, `raw`, `gdb` |
 | `origami_disk` | `info`, `ls`, `read` |
 
 `origami_console` tracks a per-session byte cursor for each `(machine, line)`
 pair, so repeated `read` and `wait` calls continue from where the previous call
-stopped unless `since` is passed. `origami_screen` `shot` returns an inline PNG
+stopped unless `since` is passed. `origami_debug` `gdb` opens the GDB stub if
+needed and returns the `target` line, with the `set` commands gdb needs first
+unless `elf` is given. `origami_screen` `shot` returns an inline PNG
 image block scaled down to `max_width: 1280` by default.
 
 Configure an MCP client to spawn the binary directly:

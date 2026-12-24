@@ -632,6 +632,14 @@ impl McpServer {
                     })),
                 })))
             }
+            "gdb" => {
+                let port = client::debug_gdb(&control_dir)?;
+                Ok(text_result(&json!({
+                    "gdb_port": port,
+                    "connect": format!("target remote 127.0.0.1:{port}"),
+                    "setup": crate::gdb_setup(opt_str(args, "elf").is_some()),
+                })))
+            }
             "raw" => {
                 let command = req_str(args, "command")?;
                 let hmp = args.get("hmp").and_then(Value::as_bool).unwrap_or(false);
@@ -857,12 +865,12 @@ pub fn tool_schemas() -> Value {
         },
         {
             "name": "origami_debug",
-            "description": "Inspect CPU state, registers, memory, TLB, JIT health, hang verdicts, ELF symbols, kernel crash buffers, and raw QMP/HMP.",
+            "description": "Inspect CPU state, registers, memory, TLB, JIT health, hang verdicts, ELF symbols, kernel crash buffers, raw QMP/HMP, and the target line that attaches gdb.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "pause", "resume", "regs", "mem", "tlb", "jit", "hang", "sym", "crash", "raw"] },
+                    "action": { "type": "string", "enum": ["status", "pause", "resume", "regs", "mem", "tlb", "jit", "hang", "sym", "crash", "raw", "gdb"] },
                     "machine": { "type": "string" },
                     "cpu": { "type": "integer", "default": 0 },
                     "space": { "type": "string", "enum": ["virtual", "physical"], "default": "virtual" },
