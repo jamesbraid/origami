@@ -263,7 +263,7 @@ impl<'a> View<'a> {
             let formats = known.iter().find(|f| kind_name(f.kind) == drive.kind);
             let image = self.dir.resolve(&drive.image);
             let format = disk_format(&image);
-            let held_by = self.held_by_another(engine, drive);
+            let held_by = self.held_by_another(&option.engine, drive);
             let name = &drive.name;
             let mut code = "drive";
             let message = match (formats, held_by) {
@@ -289,9 +289,8 @@ impl<'a> View<'a> {
     }
 
     /// Which engine other than `engine` holds guest writes to `drive`, in words.
-    fn held_by_another(&self, engine: &dyn Engine, drive: &Drive) -> Option<String> {
-        let id = engine.info().id;
-        let name = engine_name(&id);
+    fn held_by_another(&self, id: &str, drive: &Drive) -> Option<String> {
+        let name = engine_name(id);
         let mut others = self.engines.iter().filter(|other| other.info().id != id);
         let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty())?;
         Some(format!(
@@ -308,7 +307,7 @@ impl<'a> View<'a> {
         let drives = self.file.drive.iter().filter(mine);
         drives
             .filter_map(|drive| {
-                let message = self.held_by_another(engine, drive)?;
+                let message = self.held_by_another(&engine.info().id, drive)?;
                 Some(Difference::new(&format!("drive/{}", drive.name), message))
             })
             .collect()
@@ -542,6 +541,34 @@ pub fn choose_engine<'a>(
         differences,
         moved: None,
     })
+}
+
+/// Refuse to run the machine in `dir` on `engine`, which none of `engines` is,
+/// where one of those holds what the guest wrote to a disk.
+pub fn check_guest_writes(engines: &[&dyn Engine], dir: &Path, engine: &str) -> Result<()> {
+    let view = View::read(engines, dir, &[])?;
+    let mut option = EngineOption {
+        engine: engine.into(),
+        problems: vec![],
+        differences: vec![],
+        remembered: false,
+        shared_processors: vec![],
+    };
+    for drive in &view.file.drive {
+        if let Some(message) = view.held_by_another(engine, drive) {
+            let part = format!("drive/{}", drive.name);
+            option
+                .problems
+                .push(Problem::new(Problem::UNFOLDED, &part, message));
+        }
+    }
+    if option.problems.is_empty() {
+        return Ok(());
+    }
+    Err(Box::new(Refused {
+        options: vec![option],
+        able: None,
+    }))
 }
 
 /// Put the stopped machine in `dir` on the engine `wanted` names, else its own,

@@ -1061,6 +1061,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
             } else if !args.stand_ins.is_empty() {
                 return Err("--stand-in does not apply to an external iris".into());
+            } else {
+                origami_core::check_guest_writes(&all, dir, origami_iris::ENGINE)
+                    .map_err(engines::with_hints)?;
             }
             if !args.ephemeral {
                 match origami_core::apply_first_boot(engines.of(dir), dir) {
@@ -1577,7 +1580,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     ),
                 },
                 ConfigAction::Validate => {
-                    emit(&origami_core::validate(engines.of(dir), dir)?, json_out);
+                    let report = origami_core::validate(engines.of(dir), dir);
+                    emit(&report.map_err(engines::with_hints)?, json_out);
                 }
                 ConfigAction::Upgrade { prom, io_prom } => {
                     match origami_core::upgrade(

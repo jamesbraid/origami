@@ -80,6 +80,8 @@ pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
     let loaded = open(engine, dir)?;
     let (machines, file) = (&loaded.machines, &loaded.file);
     origami_machine::peripherals::refuse(file)?;
+    let id = engine.info().id;
+    crate::choose_engine(&[engine], dir, Some(&id), &[])?;
     let offer = loaded.build()?;
     check_prom(dir, file, &offer)?;
     let mut report = Report::default();

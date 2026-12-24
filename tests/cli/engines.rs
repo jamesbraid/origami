@@ -1,6 +1,6 @@
-use crate::support::{self, fail};
 #[cfg(feature = "iris")]
-use crate::support::{ok, Running};
+use crate::support::Running;
+use crate::support::{self, fail, ok};
 use origami_machine::{read_machine, write_machine};
 use std::path::Path;
 
@@ -185,4 +185,30 @@ fn a_machine_with_a_device_on_a_serial_line_opens_and_moves_but_does_not_run() {
         let error = fail(root, command);
         assert!(error.contains("sony-deck on serial line ioc3_b"), "{error}");
     }
+}
+
+#[test]
+fn an_external_iris_does_not_start_on_a_disk_with_writes_it_cannot_see() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = support::create(root, "machine", "octane2-vpro", &["--graphics", "none"]);
+    let path = dir.to_str().unwrap();
+    let image = root.join("system.raw");
+    std::fs::write(&image, vec![0; 512]).unwrap();
+    let image = image.to_str().unwrap();
+    let attach = ["drive", "attach", "-m", path, "--type", "disk"];
+    ok(root, &[&attach[..], &["--target", "1", image]].concat());
+    let slot = origami_machine::sha256_hex(b"0:1");
+    std::fs::create_dir_all(dir.join("state/overlays").join(slot)).unwrap();
+    let run = [
+        "run",
+        "-m",
+        path,
+        "--engine",
+        "iris",
+        "--iris",
+        "/bin/false",
+    ];
+    let error = fail(root, &run);
+    assert!(error.contains("origami drive fold"), "{error}");
 }
