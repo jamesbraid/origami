@@ -47,6 +47,7 @@ Fixes:
 - Audio input: recordings on machines with RAD1 audio no longer have runs of
   silence when your computer is busy. A recording now starts with 50 ms of
   silence.
+- iris: a foreground `run` returns to the shell when the machine stops. It hung.
 - Windows: QEMU no longer hangs when a machine is stopped within a second or
   two of starting.
 - `guest boot --to desktop` and `input` on a machine started without a

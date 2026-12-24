@@ -718,6 +718,10 @@ fn host_impl(
         raw.shutdown();
     }
     if let Some(t) = terminal {
+        // An engine in this process leaves its console open when it stops.
+        if hosted.engine_pid == 0 {
+            link.close();
+        }
         t.finish();
     }
     drop(hosted.keep);

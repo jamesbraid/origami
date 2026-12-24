@@ -170,6 +170,13 @@ impl Link {
         Ok(())
     }
 
+    /// End the console's output, for an engine whose sockets outlive its machine.
+    pub fn close(&self) {
+        if let Some(stream) = &self.lock().stream {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
     /// Send `data` to the guest; connects first if need be.
     fn write(&self, data: &[u8], timeout: Duration) -> io::Result<()> {
         self.ensure()?;
