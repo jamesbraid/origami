@@ -471,6 +471,8 @@ class ActivityScreenTest {
             startMachine(key)
             compose.waitUntil(45_000) { hasTag("guest-surface") || hasTag("serial-terminal") }
             compose.activityRule.scenario.onActivity { requestSurface.invoke(it, key, OrigamiSurface.CONSOLE) }
+            // The starting Console satisfies the wait too early; let the worker apply this choice first.
+            core { }
             compose.waitUntil(10_000) { hasTag("serial-terminal") && !hasTag("guest-surface") }
 
             lateinit var retainedConsole: Any
