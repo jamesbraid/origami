@@ -3543,7 +3543,7 @@ mod tests {
         let (args, option) = launch("o2");
         let has = |pair: [&str; 2]| args.windows(2).any(|w| w == pair);
         assert!(has(["-accel", "tcg,thread=single"]));
-        assert!(has(["-icount", "shift=3,align=off,sleep=off"]));
+        assert!(has(["-icount", "shift=3,align=on,sleep=on"]));
         assert!(has(["-rtc", "clock=vm"]));
         // The flash store stands for the image, with the 512 KiB geometry.
         let flash = Path::new("/machine").join("state").join("node0-flash.raw");

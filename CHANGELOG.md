@@ -1,6 +1,34 @@
 # Changelog
 
-## 0.8.1 - 2026-12-DD
+## Unreleased
+
+New:
+- O2: guest time follows your computer's clock. It ran two to four times
+  fast. It can still fall behind while your computer is too busy to keep up.
+  A machine made with an earlier version keeps its old clock setting, so set
+  the date once as root and it stays right.
+
+Fixes:
+- O2: a new machine starts with the right date.
+- O2: rebooting from IRIX reaches the PROM again. It stalled as IRIX went
+  down, and the machine had to be reset.
+- O2: a machine no longer stops with a QEMU crash when the guest changes the
+  display timing while the screen is being redrawn.
+- Origin 200 and Origin 300: a large paste or upload to the serial console no
+  longer leaves IRIX deaf until a reset.
+- Debugging: gdb and the monitor read kernel addresses while a program is
+  running. They reported unmapped memory.
+- Onyx2: live video preview from a DIVO board shows a picture instead of
+  staying black.
+- Audio input: recordings on machines with RAD1 audio no longer have runs of
+  silence when your computer is busy. A recording now starts with 50 ms of
+  silence.
+- Windows: QEMU no longer hangs when a machine is stopped within a second or
+  two of starting.
+
+These come with QEMU sgi-origami 11.1.90-18.
+
+## 0.8.1 - 2026-12-23
 
 GPU-accelerated graphics now has a switch in every app.
 
