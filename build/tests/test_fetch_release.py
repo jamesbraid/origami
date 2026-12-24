@@ -120,7 +120,7 @@ class FunctionalMatrix(unittest.TestCase):
 
     def test_the_commit_build_keeps_its_three_jobs(self):
         self.assertEqual([(j["name"], j["runner"]) for j in self.matrix("")],
-                         [("linux", "ubuntu-24.04"), ("macos", "macos-15"), ("windows", "windows-latest")])
+                         [("linux", "ubuntu-24.04"), ("macos", "macos-15-intel"), ("windows", "windows-latest")])
 
     def test_a_release_boots_every_architecture_and_package(self):
         jobs = self.matrix("v0.8.0-rc1")
