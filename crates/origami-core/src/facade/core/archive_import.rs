@@ -110,7 +110,7 @@ impl Core {
                             format!("The archive's machine last ran on {from}, which cannot run it here."),
                         ));
                     }
-                    if has_overlays(&stage)? {
+                    if has_overlays(&stage, &file)? {
                         return Err(CoreError::new(
                             ErrorKind::Unsupported,
                             "The archive holds disk changes, and does not say which engine reads \
@@ -191,8 +191,16 @@ fn reject_overlay_state(root: &Path) -> CoreResult<()> {
 }
 
 /// Whether any engine holds guest writes outside the images: in its own
-/// folder, or in a file beside one.
-fn has_overlays(root: &Path) -> std::io::Result<bool> {
+/// folder, or in a file beside one or beside the link an external iris gets.
+fn has_overlays(root: &Path, file: &MachineFile) -> std::io::Result<bool> {
+    let dir = MachineDir::new(root);
+    if file
+        .drive
+        .iter()
+        .any(|drive| !dir.external_iris_writes(drive).is_empty())
+    {
+        return Ok(true);
+    }
     let folders = ["state/overlays", "state/iris-overlays"];
     if folders.iter().any(|name| root.join(name).exists()) {
         return Ok(true);

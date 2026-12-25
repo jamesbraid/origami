@@ -1018,10 +1018,13 @@ mod tests {
 
         let host = "format = 1\n[[drive]]\nname = \"system\"\nimage = \"drives/disk.raw\"\n";
         fs::write(exported.join("host.toml"), host).unwrap();
-        let writes = exported.join("drives/disk.raw.diff.chd");
-        fs::write(&writes, b"writes").unwrap();
-        refused("Writes");
-        fs::remove_file(writes).unwrap();
+        fs::create_dir_all(exported.join("state/disks")).unwrap();
+        for writes in ["drives/disk.raw.diff.chd", "state/disks/disk-1.raw.overlay"] {
+            let writes = exported.join(writes);
+            fs::write(&writes, b"writes").unwrap();
+            refused("Writes");
+            fs::remove_file(writes).unwrap();
+        }
         assert_eq!(import("Bare"), OperationState::Succeeded);
     }
 
