@@ -158,7 +158,7 @@ fn from_format2(
 /// Whether an upgrade note only says how the machine's files are named, as
 /// opposed to what its guest sees.
 pub fn is_bookkeeping(note: &str) -> bool {
-    ["topology ", "input ", "machine.toml "]
+    ["topology ", "input ", "machine.toml ", "removed setting "]
         .iter()
         .any(|start| note.starts_with(start))
 }
@@ -185,12 +185,13 @@ fn from_current(
     )?;
     let converted = rename_identity_serial(&mut table);
     let older = format_of(&table) == Some(i64::from(crate::FORMAT_WITH_QEMU_TABLE));
-    let file = file_from_table(table)?;
-    let mut notes = vec![];
+    let mut file = file_from_table(table)?;
+    let removed = remove_retired(machines, &mut file)?;
+    let mut notes = removed.clone();
     if let Some(note) = &converted {
         notes.push(note.clone());
     }
-    if !renamed.is_empty() {
+    if !renamed.is_empty() || !removed.is_empty() {
         // The renamed machine must be one the catalogue offers, and keep its
         // storage: QEMU refuses a state directory that lacks an item.
         let offering = crate::offering(machines, &file.machine)?;
@@ -210,7 +211,7 @@ fn from_current(
         notes.extend(renamed.iter().cloned());
     }
     notes.extend(add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?.unwrap_or_default());
-    if renamed.is_empty() && converted.is_none() && !older {
+    if renamed.is_empty() && removed.is_empty() && converted.is_none() && !older {
         return Ok((!notes.is_empty()).then_some(notes));
     }
     replace_file(dir, &file)?;
@@ -224,6 +225,22 @@ fn from_current(
         ));
     }
     Ok(Some(notes))
+}
+
+/// Drop the retired settings the machine's offering no longer takes.
+fn remove_retired(machines: &Machines, file: &mut MachineFile) -> Result<Vec<String>> {
+    let offering = crate::offering(machines, &file.machine)?;
+    let mut notes = vec![];
+    for name in crate::settings::RETIRED {
+        if offering.setting(name).is_none() {
+            if let Some(value) = file.machine.inputs.remove(*name) {
+                notes.push(format!(
+                    "removed setting {name}={value}, which QEMU retired"
+                ));
+            }
+        }
+    }
+    Ok(notes)
 }
 
 /// Store the number an unreleased build kept as `[identity] serial` under

@@ -1551,3 +1551,50 @@ fn a_failed_format4_upgrade_changes_nothing() {
     );
     assert_eq!(without_lock(&dir), before);
 }
+
+/// A QEMU that retires a setting refuses machines that saved it, until
+/// `config upgrade` removes it.
+#[test]
+fn upgrade_removes_a_retired_setting_only_where_qemu_no_longer_takes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = support::create(root, "o2", "o2", &["--set", "timer-cpu-time=on"]);
+    let path = machine.to_str().unwrap();
+    let saved = || fs::read_to_string(machine.join("machine.toml")).unwrap();
+    let with_retired = |args: &[&str]| {
+        support::origami(root)
+            .env("ORIGAMI_FAKE", "drop-setting=timer-cpu-time")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // This QEMU still takes it.
+    let before = saved();
+    let output = origami(root, &["config", "upgrade", "-m", path]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(saved(), before);
+
+    for args in [
+        &["run", "-m", path][..],
+        &["info", "-m", path],
+        &["config", "set", "-m", path, "--set", "big-endian=on"],
+    ] {
+        let output = with_retired(args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr(&output).contains("origami config upgrade"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+
+    let output = with_retired(&["config", "upgrade", "-m", path]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("removed setting timer-cpu-time"), "{said}");
+    assert!(!saved().contains("timer-cpu-time"), "{}", saved());
+    assert!(saved().contains("password-clear-input"), "{}", saved());
+    let output = with_retired(&["config", "validate", "-m", path]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}

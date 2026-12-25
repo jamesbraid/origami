@@ -1816,6 +1816,8 @@
 "no machine topology"
 "now one of {}"
 "now {}"
+"removed setting "
+"removed setting {name}={value}, which QEMU retired"
 "the CPU reset mode is no longer a setting"
 "the Onyx 4 host is now the onyx4 topology, which has only the IP59 node board, and moving a machine built on IP53 to another node board would change the board serial its PROM ties its NVRAM to; create a new machine"
 "the base I/O board is a board product of the machine list"
@@ -1939,6 +1941,7 @@
 "{name} needs a slot, such as --set {name}.{}=VALUE; it has {}"
 "{name} takes no slot"
 "{} does not take {name}; it takes {}"
+"{} no longer takes {name}; `origami config upgrade` removes a saved one"
 "{} requires --set {}=VALUE"
 "{} takes {} together{}"
 

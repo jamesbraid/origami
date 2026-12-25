@@ -279,6 +279,9 @@ fn check_value(
     Ok(())
 }
 
+/// Settings QEMU has removed, which `config upgrade` takes out of a machine.
+pub const RETIRED: &[&str] = &["timer-cpu-time"];
+
 /// Refuse inputs `offering` does not take, a value of the wrong kind, a slot
 /// the setting lacks, and a required setting or group left incomplete.
 pub fn validate(
@@ -302,6 +305,13 @@ pub fn validate(
             continue;
         }
         let Some(setting) = offering.setting(name) else {
+            if RETIRED.contains(&name) {
+                return Err(format!(
+                    "{} no longer takes {name}; `origami config upgrade` removes a saved one",
+                    offering.topology
+                )
+                .into());
+            }
             return Err(format!(
                 "{} does not take {name}; it takes {}",
                 offering.topology,

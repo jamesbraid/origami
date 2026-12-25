@@ -43,6 +43,8 @@
 //!   built-in ones (`login`, `install-6.5.30-minimal`) or a file;
 //! - `lifetime=S`: exit after S seconds regardless (default 120), so a
 //!   test that fails cannot leave a machine behind;
+//! - `drop-setting=NAME`: the machine list has no setting NAME, as a QEMU
+//!   that retired it;
 //! - `check-fails`: `instigator check` rejects its input;
 //! - `serve-fails`: `instigator serve` writes to its output and its capture
 //!   directory, then exits with status 7 (with `--json`: a `stopped` error
@@ -357,7 +359,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
         return audio_drivers(&switches);
     }
     match parsed.qmp.as_deref() {
-        Some("stdio") => return catalogue(),
+        Some("stdio") => return catalogue(&switches),
         Some(value) if value.starts_with("tcp:") || value.starts_with("unix:") => {}
         _ => return foreground(&switches),
     }
@@ -472,8 +474,16 @@ fn audio_drivers(switches: &Switches) -> Result<(), String> {
 }
 
 /// `-qmp stdio` with no machine: the machine list, and nothing else.
-fn catalogue() -> Result<(), String> {
-    let catalogue: Value = serde_json::from_str(CATALOGUE).map_err(|error| error.to_string())?;
+fn catalogue(switches: &Switches) -> Result<(), String> {
+    let mut catalogue: Value =
+        serde_json::from_str(CATALOGUE).map_err(|error| error.to_string())?;
+    if let Some(name) = switches.text("drop-setting") {
+        for offering in catalogue["offerings"].as_array_mut().into_iter().flatten() {
+            if let Some(settings) = offering["settings"].as_array_mut() {
+                settings.retain(|setting| setting["name"] != name);
+            }
+        }
+    }
     let mut out = io::stdout();
     let reply = |out: &mut io::Stdout, value: Value| {
         let _ = writeln!(out, "{value}");
