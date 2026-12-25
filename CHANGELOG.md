@@ -113,6 +113,8 @@ Fixed:
   seconds.
 - Importing an exported machine works when a raw or qcow2 disk inside it has
   `overlay` on. It was refused, and the message blamed the disk's format.
+- `guest boot --to desktop` logs in on a very busy computer. When the login
+  window took over a second to show a key, it tried again until it timed out.
 - An external iris puts a drive of the second SCSI bus on that bus. It attached
   the drive to bus 0 without saying so.
 - `config upgrade` removes `timer-cpu-time` from a machine when QEMU no longer

@@ -29,7 +29,9 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_STEP: Duration = Duration::from_millis(150);
 /// `ps` keeps a one-CPU guest busy, so starting a desktop is not polled any faster.
 const DESKTOP_POLL: Duration = Duration::from_secs(1);
-const ECHO_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a typed key may take to show, at first and after misses.
+const ECHO_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
+const ECHO_TIMEOUT_MAX: Duration = Duration::from_secs(10);
 const LOGIN_RETRY: Duration = Duration::from_secs(10);
 const PROBE_CLEAR: usize = 8;
 const NUDGE_QUIET: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
@@ -1280,8 +1282,8 @@ fn wait_greeter(
             )
             .map_err(GuestError::Protocol)
     };
-    let shows = |want: &dyn Fn(&str) -> bool| -> Result<bool, GuestError> {
-        let end = (Instant::now() + ECHO_TIMEOUT).min(deadline);
+    let shows = |want: &dyn Fn(&str) -> bool, within: Duration| -> Result<bool, GuestError> {
+        let end = (Instant::now() + within).min(deadline);
         loop {
             let frame = driver
                 .screen
@@ -1296,6 +1298,7 @@ fn wait_greeter(
             std::thread::sleep(Duration::from_millis(driver.poll_ms));
         }
     };
+    let mut patience = ECHO_TIMEOUT;
     loop {
         *waiting = "the greeter screen to stop changing";
         // A late echo of an earlier probe must not pass for part of the empty field.
@@ -1305,11 +1308,13 @@ fn wait_greeter(
         let empty = wait_desktop_screen(driver, deadline, "xdm greeter")?.frame_hash;
         *waiting = "the greeter to show a typed key and take it back";
         press("x")?;
-        let echoed = shows(&|hash| hash != empty)?;
+        let echoed = shows(&|hash| hash != empty, patience)?;
         press("backspace")?;
-        if echoed && shows(&|hash| hash == empty)? {
+        if echoed && shows(&|hash| hash == empty, patience)? {
             return Ok(empty);
         }
+        // A guest on a loaded host can be slower than this every time.
+        patience = (patience * 2).min(ECHO_TIMEOUT_MAX);
     }
 }
 
@@ -2159,6 +2164,78 @@ mod tests {
             *screen.screen.typed.lock().unwrap(),
             vec![Key::R, Key::O, Key::O, Key::T, Key::Enter, Key::Enter]
         );
+    }
+
+    /// A greeter that shows every key a fixed time after it was typed.
+    struct SlowEcho {
+        screen: Arc<MockDesktopScreen>,
+        delay: Duration,
+        keys: Mutex<std::sync::mpsc::Sender<(Instant, origami_engine::InputEvent)>>,
+    }
+
+    impl SlowEcho {
+        fn new(screen: MockDesktopScreen, delay: Duration) -> Self {
+            let screen = Arc::new(screen);
+            let (keys, typed) = std::sync::mpsc::channel::<(Instant, _)>();
+            let shown = screen.clone();
+            std::thread::spawn(move || {
+                for (at, event) in typed {
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                    shown.send_input(&[event]).unwrap();
+                }
+            });
+            let keys = Mutex::new(keys);
+            Self {
+                screen,
+                delay,
+                keys,
+            }
+        }
+    }
+
+    impl ScreenSource for SlowEcho {
+        fn capture_frame(&self, head: u32) -> Result<crate::input::RgbFrame, String> {
+            self.screen.capture_frame(head)
+        }
+
+        fn send_input(&self, events: &[origami_engine::InputEvent]) -> Result<(), String> {
+            let at = Instant::now() + self.delay;
+            let keys = self.keys.lock().unwrap();
+            for &event in events {
+                keys.send((at, event)).unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_greeter_slower_than_the_first_wait_is_still_logged_in_to() {
+        let (broker, state) = setup_broker("shell", b"ORIGAMIsh> ");
+        let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
+        let greeter = MockDesktopScreen {
+            state,
+            typed: Mutex::new(Vec::new()),
+            saw_enter: Mutex::new(0),
+            blank: Mutex::new(0),
+            field: Mutex::new(0),
+        };
+        let screen = SlowEcho::new(greeter, ECHO_TIMEOUT * 3 / 2);
+        let executor = fast_executor();
+        let desk = boot_to_with_desktop(
+            &mut sess,
+            BootTarget::Desktop,
+            &LoginOpts::default(),
+            Some(DesktopDriver {
+                screen: &screen,
+                executor: &executor,
+                head: 0,
+                quiet_ms: 300,
+                poll_ms: 5,
+            }),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(desk["wm_process"], "4Dwm");
     }
 
     #[test]
