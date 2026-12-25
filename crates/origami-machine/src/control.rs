@@ -190,7 +190,10 @@ pub fn lock_for_edit(dir: &Path, action: &str) -> Result<EditLock> {
 /// `file` before. An edit since then would be missing from the run.
 pub fn lock_to_start(dir: &Path, state_dir: &Path, file: &crate::MachineFile) -> Result<EditLock> {
     let lock = lock_for_edit(state_dir, "starting it again")?;
-    if crate::read_machine(dir)? != *file {
+    // As text: a file that was written once has the vocabulary's name for a
+    // processor, where one written by hand may have an engine's.
+    let text = crate::files::Texts::of;
+    if text(&crate::read_machine(dir)?)? != text(file)? {
         return Err(crate::error::Kinded::new(
             crate::error::Kind::Busy,
             "the machine changed while it was starting; start it again",
@@ -942,6 +945,39 @@ mod tests {
         std::fs::write(root.path().join("state/runner.pid"), "1").unwrap();
         let _held = lock_for_edit(root.path(), "test").unwrap();
         assert!(!root.path().join("state/runner.pid").exists());
+    }
+
+    #[test]
+    fn a_machine_file_written_by_hand_has_not_changed() {
+        use crate::files::Texts;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let ours = |name: &str| {
+            crate::vocabulary::get()
+                .processor_id(name, "octane2")
+                .to_owned()
+        };
+        let named = "r10000-195mhz";
+        assert_ne!(ours(named), named);
+        assert_eq!(ours(&ours(named)), ours(named));
+        // An engine's own name for the processor, and a disk without an image,
+        // whose other host settings are not kept.
+        let machine = format!(
+            "format = 6\nproduct = \"octane2\"\nprocessors = 1\nprocessor = \"{named}\"\n\
+             memory_per_node = \"256MiB\"\n\n[settings]\nrecord = \"/captures/a.bin\"\n\n\
+             [[drive]]\nname = \"system\"\ntype = \"disk\"\nbus = 0\ntarget = 1\n"
+        );
+        let host = "format = 1\n\n[[drive]]\nname = \"system\"\nimage = \"\"\nread_only = true\n";
+        std::fs::write(dir.join("machine.toml"), &machine).unwrap();
+        std::fs::write(dir.join("host.toml"), host).unwrap();
+        let read = crate::read_machine(dir).unwrap();
+        let planned = Texts::of(&read).unwrap().parse().unwrap();
+        assert!(read != planned);
+        drop(lock_to_start(dir, dir, &planned).unwrap());
+
+        let changed = machine.replace("256MiB", "512MiB");
+        std::fs::write(dir.join("machine.toml"), changed).unwrap();
+        assert!(lock_to_start(dir, dir, &planned).is_err());
     }
 
     #[test]
