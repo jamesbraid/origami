@@ -4028,6 +4028,45 @@ mod tests {
         assert!(error.contains("release manifest"), "{error}");
     }
 
+    #[test]
+    fn a_start_refuses_a_machine_that_changed_since_it_was_read() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = Runtime::with_paths(root.path(), root.path().join("data"), None);
+        fs::write(rt.qemu(), "").unwrap();
+        let machines = test_machines();
+        let build = &preset(&machines, "origin200-1").unwrap();
+        let dir = root.path().join("machine");
+        for store in &build.stores {
+            let path = origami_machine::stores::state_path(&dir, store);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::create_dir_all(root.path().join("data/keymaps")).unwrap();
+        fs::write(root.path().join("data/keymaps/en-us"), "").unwrap();
+        let mut file = machine(build);
+        let start = |file: &MachineFile| {
+            let options = LaunchOptions::default();
+            let once = &[][..];
+            let ended = launch(
+                &rt,
+                &machines,
+                &dir,
+                file,
+                build,
+                Display::None,
+                once,
+                &options,
+                None,
+            );
+            ended.err().unwrap().to_string()
+        };
+        origami_machine::write_machine(&dir, &file).unwrap();
+        assert!(!start(&file).contains("changed"));
+        file.machine.rtc = Some("2026-01-01T00:00:00".into());
+        let error = start(&file);
+        assert!(error.contains("changed while it was starting"), "{error}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_runner_is_started_with_the_options_it_is_given() {
