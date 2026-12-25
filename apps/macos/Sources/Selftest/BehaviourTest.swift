@@ -247,6 +247,26 @@ func runDisplaySelfTest(library: String, out: String) {
     var stopped = false
     app.stopAll(force: true) { _ in stopped = true }
     _ = waitFor(60) { stopped }
+    // Quit reaches the app while a machine's settings are open. AppKit drops it for a sheet as it comes.
+    do {
+        final class Asked: NSObject, NSApplicationDelegate {
+            var times = 0
+            func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { times += 1; return .terminateCancel }
+        }
+        win.makeKeyAndOrderFront(nil)
+        app.invoke(.settings)
+        let open = waitFor(10) { win.attachedSheet != nil }
+        spin(1)
+        let asked = Asked(), usual = NSApp.delegate
+        NSApp.delegate = asked
+        NSApp.terminate(nil)
+        let reached = asked.times
+        // The same without the setting, so the step shows that it is what counts.
+        win.attachedSheet?.preventsApplicationTerminationWhenModal = true
+        NSApp.terminate(nil)
+        NSApp.delegate = usual
+        emitStep("quit-is-asked-about-while-settings-are-open", open && reached == 1, ["sheet": open, "asked": reached, "asked_without_the_setting": asked.times - reached])
+    }
     finish()
 }
 #endif

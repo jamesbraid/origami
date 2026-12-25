@@ -87,6 +87,18 @@ struct DiagnosticsView: View {
 
 // MARK: a machine's settings
 
+/// Lets Quit reach the app and its questions while the sheet is open; AppKit drops it otherwise.
+struct QuitWhileOpen: NSViewRepresentable {
+    final class Marker: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.preventsApplicationTerminationWhenModal = false
+        }
+    }
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) {}
+}
+
 struct MachineSettings: View {
     @ObservedObject var model: MachineModel
     @EnvironmentObject var app: AppModel
@@ -153,6 +165,7 @@ struct MachineSettings: View {
         .frame(width: 700, height: Self.height)
         // Closing it would lose the copy's progress and its Cancel.
         .interactiveDismissDisabled(edit.copying)
+        .background(QuitWhileOpen())
         .onAppear { edit.load() }
         .sheet(item: $edit.draft) { _ in ShareNameSheet(edit: edit) }
         .sheet(item: $module) { ModuleSheet(kinds: edit.modules?.kinds ?? [], edit: edit, draft: $0) }
