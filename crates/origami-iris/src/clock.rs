@@ -7,6 +7,7 @@ use origami_machine::stores::state_path;
 use origami_machine::{Build, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Where bank 1 of the chip's RAM starts in its file, and the century in it.
 const BANK_1: usize = 0x80;
@@ -21,6 +22,8 @@ struct Pair {
     ours: PathBuf,
     /// Whether this is the chip's RAM, else its time.
     ram: bool,
+    /// When the RAM was last saved before the run.
+    before: Option<SystemTime>,
 }
 
 impl Clocks {
@@ -44,6 +47,7 @@ impl Clocks {
                     iris: iris.clone(),
                     ours: ours.clone(),
                     ram: true,
+                    before: None,
                 });
             }
             iris.as_mut_os_string().push(".clock");
@@ -51,6 +55,7 @@ impl Clocks {
                 iris,
                 ours: beside("clock"),
                 ram: false,
+                before: None,
             });
             // QEMU's record of an O2's flash, which it will not start with once
             // iris has written the flash. It takes a blank one.
@@ -59,8 +64,9 @@ impl Clocks {
                 std::fs::write(&record, vec![0; std::fs::metadata(&record)?.len() as usize])?;
             }
         }
-        for pair in &pairs {
+        for pair in &mut pairs {
             pair.give()?;
+            pair.before = pair.ram_saved();
         }
         Ok(Self(if dir == run { pairs } else { vec![] }))
     }
@@ -98,10 +104,34 @@ impl Pair {
             }
             write(&self.ours, &theirs)?;
         }
+        if !self.ram && self.ram_saved() != self.before {
+            self.date(read(&self.ours)?)?;
+        }
         if self.ram && self.iris.exists() {
             std::fs::remove_file(&self.iris)?;
         }
         Ok(())
+    }
+
+    /// iris keeps an old record while the guest has not set the clock, and some
+    /// builds stamp a fixed date. One without the guest's time has to say when the
+    /// RAM was saved, or QEMU would add the time of the run again.
+    fn date(&self, mut record: Vec<u8>) -> Result<()> {
+        let Some(saved) = self.ram_saved().filter(|_| record.len() == 16) else {
+            return Ok(());
+        };
+        let seconds = saved.duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        if self.saved_at(&self.ours, &record) < Some(seconds.into()) && record[..8] != [0; 8] {
+            record[8..].copy_from_slice(&seconds.to_le_bytes());
+            write(&self.ours, &record)?;
+        }
+        Ok(())
+    }
+
+    /// When the RAM whose time this is was last saved.
+    fn ram_saved(&self) -> Option<SystemTime> {
+        let ram = self.iris.with_extension("");
+        ram.metadata().and_then(|meta| meta.modified()).ok()
     }
 
     /// When the bytes of `path` were saved, to tell the later of two; None for
@@ -110,7 +140,7 @@ impl Pair {
         if self.ram {
             bytes.iter().find(|&&b| b != 0)?;
             let written = path.metadata().and_then(|m| m.modified()).ok()?;
-            let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+            let since = written.duration_since(UNIX_EPOCH).ok()?;
             return Some(since.as_nanos() as i128);
         }
         let (tag, rest) = bytes.split_first_chunk::<8>()?;
@@ -197,6 +227,20 @@ mod tests {
         std::fs::write(&qemu, &short).unwrap();
         drop(Clocks::take(dir.path(), dir.path(), fuel).unwrap());
         assert_eq!(std::fs::read(&iris).unwrap(), short);
+
+        // iris saved the chip's RAM, and left the record or stamped an old date.
+        for (stamp, save) in [(None, 900), (Some(1000_i64), 1200_i64)] {
+            let clocks = Clocks::take(dir.path(), dir.path(), fuel).unwrap();
+            if let Some(stamp) = stamp {
+                let short = [&b"M48TREF1"[..], &stamp.to_le_bytes()].concat();
+                std::fs::write(&iris, short).unwrap();
+            }
+            let ram = std::fs::File::create(state.join("nvram0.raw")).unwrap();
+            let saved = UNIX_EPOCH + std::time::Duration::from_secs(save as u64);
+            ram.set_modified(saved).unwrap();
+            drop(clocks);
+            assert_eq!(std::fs::read(&qemu).unwrap()[8..], save.to_le_bytes());
+        }
 
         let indy = builds.iter().find(|b| b.product == "indy").unwrap();
         assert!(Clocks::take(dir.path(), dir.path(), indy)
