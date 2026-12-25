@@ -7,12 +7,12 @@
 //! never locked out by the runner. [`host`] runs any engine's session;
 //! [`serve`] is QEMU's.
 
-use crate::broker::{Broker, Config, InputSink, RawPort};
+use crate::broker::{Broker, Config, RawPort};
 use crate::host::{state_text, Host};
 use crate::link::{Link, LinkSink};
 use origami_engine::{RunState, Session, Stop, Wake};
 use origami_machine::control as record;
-use origami_machine::{Build, Description, MachineFile, PortBinding, Result};
+use origami_machine::{Build, Description, MachineFile, Result};
 use origami_protocol::Server;
 use origami_qemu::runtime::{self, Display, LaunchOptions, Runtime};
 use origami_qemu::QemuEngine;
@@ -296,17 +296,6 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
     result
 }
 
-/// The lines that need input before they are consoles. Origami sends nothing on
-/// one the user connects to a socket.
-fn lines_to_start<'a>(
-    lines: &'a [(String, Vec<u8>)],
-    bound: &'a [PortBinding],
-) -> impl Iterator<Item = &'a (String, Vec<u8>)> {
-    let bound = |name: &str| bound.iter().any(|port| port.name == name);
-    let needs = move |(name, input): &&(String, Vec<u8>)| !input.is_empty() && !bound(name);
-    lines.iter().filter(needs)
-}
-
 /// Redirect stdout/stderr off `logs/runner.log` before deleting an ephemeral dir so NFS does not silly-rename it.
 /// `error` is logged first, for the starter that still has the log open.
 #[cfg(unix)]
@@ -520,19 +509,6 @@ fn host_impl(
         });
     }
     let lines: Vec<_> = line_specs.iter().map(|line| line.link.clone()).collect();
-    let start_input: Vec<_> = lines_to_start(&hosted.line_input, &hosted.port_bindings)
-        .filter_map(|(name, input)| {
-            let line = line_specs.iter().find(|line| line.name == *name)?;
-            Some((line.link.clone(), input.clone()))
-        })
-        .collect();
-    let start_lines = move || {
-        for (link, input) in &start_input {
-            if let Err(e) = LinkSink(link.clone()).write_input(input, Duration::from_secs(2)) {
-                eprintln!("origami: cannot start the console on a serial line: {e}");
-            }
-        }
-    };
     let host = Host::with_lines(
         hosted.engine,
         dir,
@@ -556,6 +532,8 @@ fn host_impl(
         }
     }
     host.set_static_ports(static_ports);
+    let (starter, line_input) = (host.clone(), hosted.line_input);
+    let start_lines = move || starter.start_lines(&line_input);
     if !hosted.forwards.is_empty() {
         host.set_forwards(hosted.forwards);
     }
@@ -784,18 +762,6 @@ mod tests {
     use origami_engine::fake::FakeEngine;
     use origami_engine::{Engine, LaunchPlan};
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn a_line_the_user_connects_gets_no_input_from_origami() {
-        let lines = [("l1".to_string(), vec![4]), ("ioc3_a".to_string(), vec![])];
-        assert!(lines_to_start(&lines, &[]).eq(&lines[..1]));
-        let bound = [PortBinding {
-            name: "l1".into(),
-            socket: "/run/l1".into(),
-            protocol: "raw".into(),
-        }];
-        assert_eq!(lines_to_start(&lines, &bound).count(), 0);
-    }
 
     #[test]
     fn the_run_record_says_when_and_how_the_engine_was_started() {

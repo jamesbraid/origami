@@ -1,6 +1,8 @@
 //! What the runner answers on its control socket.
 
-use crate::broker::{pump, Broker, ConnId, Connection, InputError, Notice, Notifier, Reader};
+use crate::broker::{
+    pump, Broker, ConnId, Connection, InputError, InputSink, Notice, Notifier, Reader,
+};
 use crate::debug::{analyze_hang, DebugBackend, DebugError};
 use crate::input::{wait_screen, InputExecutor, RgbFrame, ScreenSource};
 use crate::link::{Link, LinkSink};
@@ -364,6 +366,23 @@ impl Host {
                 format!("port {name} is not bound; see origami port ls"),
             )
         })
+    }
+
+    /// Send each line what starts its console. One bound to a socket now is the user's.
+    pub(crate) fn start_lines(&self, input: &[(String, Vec<u8>)]) {
+        for (name, input) in input.iter().filter(|(_, input)| !input.is_empty()) {
+            let bridges = self.bridges.lock().unwrap_or_else(|e| e.into_inner());
+            let bound = bridges.contains_key(name);
+            drop(bridges);
+            let line = self.lines.iter().find(|line| line.name == *name);
+            let Some(line) = line.filter(|_| !bound) else {
+                continue;
+            };
+            let sent = LinkSink(line.link.clone()).write_input(input, Duration::from_secs(2));
+            if let Err(e) = sent {
+                eprintln!("origami: cannot start the console on a serial line: {e}");
+            }
+        }
     }
 
     pub(crate) fn has_line(&self, name: &str) -> bool {
@@ -2365,6 +2384,17 @@ mod multi_uart_tests {
         let ws_a_client = Client::connect(port, Duration::from_secs(3)).unwrap();
         let (_, mut ws_a) = ws_a_client.console("ioc3_a", false, None).unwrap();
         let (mut a_peer, _) = a_listener.accept().unwrap();
+
+        // A line bound while the machine runs is the user's from then on.
+        let start = [("l1".to_string(), vec![4]), ("ioc3_a".to_string(), vec![])];
+        let bound = dir.path().join("bound.sock").display().to_string();
+        host.bind_port("l1", &bound, "raw").unwrap();
+        host.start_lines(&start);
+        host.unbind_port("l1").unwrap();
+        host.start_lines(&[("l1".to_string(), vec![5])]);
+        let mut sent = [0; 1];
+        l1_peer.read_exact(&mut sent).unwrap();
+        assert_eq!(sent, [5]);
 
         l1_peer.write_all(b"L1> ").unwrap();
         a_peer.write_all(b"IRIX login: ").unwrap();
