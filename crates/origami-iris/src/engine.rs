@@ -205,9 +205,7 @@ impl Engine for IrisEngine {
     }
 
     fn guest_writes(&self, dir: &MachineDir, drive: &Drive) -> Vec<PathBuf> {
-        let mut writes = dir.linked_iris_writes(drive);
-        writes.extend(dir.external_iris_writes(drive));
-        writes
+        dir.linked_iris_writes(drive)
     }
 
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {

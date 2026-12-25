@@ -1516,12 +1516,15 @@ mod tests {
         let config: toml::Table = text.parse().unwrap();
         let path = config["scsi"]["1"]["path"].as_str().unwrap();
         let engine = crate::IrisEngine::new("origami");
-        let writes = || engine.guest_writes(&MachineDir::new(root.path()), &file.drive[0]);
+        let (dir, drive) = (MachineDir::new(root.path()), &file.drive[0]);
+        let writes = || dir.external_iris_writes(drive);
         assert_eq!(writes(), Vec::<PathBuf>::new());
         let overlay = format!("{path}.overlay");
         let mut disk = iris::cow_disk::CowDisk::new(path, &overlay).unwrap();
         disk.write_sectors(1, &[7; 512]).unwrap();
         disk.flush().unwrap();
         assert_eq!(writes(), [PathBuf::from(overlay)]);
+        // The iris built into Origami does not read them.
+        assert_eq!(engine.guest_writes(&dir, drive), Vec::<PathBuf>::new());
     }
 }

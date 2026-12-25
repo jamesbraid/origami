@@ -263,7 +263,7 @@ impl<'a> View<'a> {
             let formats = known.iter().find(|f| kind_name(f.kind) == drive.kind);
             let image = self.dir.resolve(&drive.image);
             let format = disk_format(&image);
-            let held_by = self.held_by_another(&option.engine, drive);
+            let held_by = self.held_by_another(&option.engine, drive, false);
             let name = &drive.name;
             let mut code = "drive";
             let message = match (formats, held_by) {
@@ -288,19 +288,18 @@ impl<'a> View<'a> {
         }
     }
 
-    /// Which engine other than `engine` holds guest writes to `drive`, in words.
-    fn held_by_another(&self, id: &str, drive: &Drive) -> Option<String> {
+    /// What other than the engine `id` holds guest writes to `drive`, in words.
+    /// `external` is for an iris of the user's own, which is none of the engines.
+    fn held_by_another(&self, id: &str, drive: &Drive, external: bool) -> Option<String> {
         let name = engine_name(id);
         let mut others = self.engines.iter().filter(|other| other.info().id != id);
         let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty());
-        let other = other.map(|other| other.info().id);
-        // One of the user's own runs a machine without being its engine, also where
-        // Origami has no iris in it.
-        let external = || !self.dir.external_iris_writes(drive).is_empty();
-        let other = other.or_else(|| (id != "iris" && external()).then(|| "iris".into()))?;
+        let other = other.map(|other| engine_name(&other.info().id));
+        let theirs = || !external && !self.dir.external_iris_writes(drive).is_empty();
+        let other = other.or_else(|| theirs().then(|| "An iris of your own (--iris)".into()))?;
         Some(format!(
-            "{} holds what the guest wrote to {} outside its image, where {name} would not see it",
-            engine_name(&other),
+            "{other} holds what the guest wrote to {} outside its image, where {name} would not \
+             see it",
             crate::facade::drive_title(&self.file, drive)
         ))
     }
@@ -312,7 +311,7 @@ impl<'a> View<'a> {
         let drives = self.file.drive.iter().filter(mine);
         drives
             .filter_map(|drive| {
-                let message = self.held_by_another(&engine.info().id, drive)?;
+                let message = self.held_by_another(&engine.info().id, drive, false)?;
                 Some(Difference::new(&format!("drive/{}", drive.name), message))
             })
             .collect()
@@ -560,7 +559,7 @@ pub fn check_guest_writes(engines: &[&dyn Engine], dir: &Path, engine: &str) -> 
         shared_processors: vec![],
     };
     for drive in &view.file.drive {
-        if let Some(message) = view.held_by_another(engine, drive) {
+        if let Some(message) = view.held_by_another(engine, drive, true) {
             let part = format!("drive/{}", drive.name);
             option
                 .problems

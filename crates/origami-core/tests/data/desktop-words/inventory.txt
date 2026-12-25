@@ -115,6 +115,7 @@
 
 == origami-core/src/engines.rs
 "; {} and {} both have {}"
+"An iris of your own (--iris)"
 "changing its engine"
 "missing drive image {} of {name}"
 "missing machine state {}"
@@ -129,8 +130,8 @@
 "{id} has no {} drive for {name}"
 "{name} can run it"
 "{name} cannot run it: {}"
+"{other} holds what the guest wrote to {} outside its image, where {name} would not see it"
 "{} can run it"
-"{} holds what the guest wrote to {} outside its image, where {name} would not see it"
 "{} is {} bytes, and {} needs {}"
 "{} leaves out the setting {name}={value}"
 "{} starts with a new {}"

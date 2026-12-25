@@ -466,9 +466,27 @@ fn what_an_iris_of_the_users_own_wrote_is_folded_too() {
     fs::write(&listed, [1u64, 1].map(u64::to_le_bytes).concat()).unwrap();
 
     let options = engine_options(&f.engines(), &f.dir, &[]).unwrap();
-    let said = "Iris holds what the guest wrote";
+    let said = "An iris of your own (--iris) holds what the guest wrote";
     assert!(options[0].differences[0].message.starts_with(said));
     assert!(options[1].problems[0].message.starts_with(said));
+
+    // The iris built into Origami does not see them either; that iris itself does.
+    let iris = FakeEngine::second("iris", |_| ());
+    let engines: [&dyn Engine; 2] = [&f.fake, &iris];
+    let to_iris = || put_on_engine(&engines, &f.dir, Some("iris"), &[]);
+    let option = engine_options(&engines, &f.dir, &[]).unwrap().remove(1);
+    assert_eq!(option.drives_to_fold(), ["system"]);
+    let refused = to_iris().err().unwrap().to_string();
+    assert!(refused.contains(said), "{refused}");
+    origami_core::check_guest_writes(&engines, &f.dir, "iris").unwrap();
+    // Nor do they keep a machine on it after a start that failed.
+    let aside = overlay.with_extension("aside");
+    fs::rename(&overlay, &aside).unwrap();
+    let chosen = to_iris().unwrap();
+    assert_eq!(f.current(), "iris");
+    fs::rename(&aside, &overlay).unwrap();
+    drop(chosen);
+    assert_eq!(f.current(), "fake");
 
     // iris would put them over any image the drive has.
     let other = f.root.path().join("other.raw");
