@@ -198,6 +198,9 @@ pub struct Clock {
     /// The `-rtc clock=` that goes with instruction counting.
     #[serde(rename = "default-rtc", default)]
     pub default_rtc: Option<String>,
+    /// The shifts a launch may ask for.
+    #[serde(rename = "icount-shifts", default)]
+    pub icount_shifts: Option<Vec<u32>>,
     /// Whether a launch may run without counting.
     #[serde(rename = "icount-off", default)]
     pub icount_off: Option<bool>,

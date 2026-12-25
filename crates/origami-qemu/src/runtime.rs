@@ -1092,6 +1092,23 @@ fn launch_arguments(
     if count_off && clock.is_some_and(|c| c.icount_off == Some(false)) {
         return Err(format!("{} cannot run without instruction counting", offering.id).into());
     }
+    if let (Some(Icount::Shift(shift)), Some(shifts)) = (
+        icount_override,
+        clock.and_then(|c| c.icount_shifts.as_deref()),
+    ) {
+        if !shifts.contains(&shift) {
+            let allowed: Vec<String> = shifts.iter().map(u32::to_string).collect();
+            let takes = if allowed.is_empty() {
+                "takes no --icount shift".into()
+            } else {
+                format!(
+                    "does not take --icount {shift}; it takes {} or off",
+                    allowed.join(", ")
+                )
+            };
+            return Err(format!("{} {takes}", offering.id).into());
+        }
+    }
     // A run without counting turns on what the catalogue pairs with it,
     // unless the machine says otherwise.
     let off_setting = clock.and_then(|c| c.icount_off_setting.as_deref());
@@ -3678,6 +3695,43 @@ mod tests {
         counts.clock.as_mut().unwrap().icount_off = Some(false);
         let error = launch(&counts, &file, Some(Icount::Off)).unwrap_err();
         assert!(error.contains("cannot run without"), "{error}");
+    }
+
+    #[test]
+    fn a_shift_the_catalogue_does_not_list_is_refused() {
+        let machines = test_machines();
+        let launch = |preset_name: &str, shifts: Option<Vec<u32>>, icount| {
+            let mut offer = preset(&machines, preset_name).unwrap().clone();
+            offer.clock.as_mut().unwrap().icount_shifts = shifts;
+            let mut file = machine(&offer);
+            file.machine.inputs =
+                origami_machine::profiles::preset_inputs(preset_name, Default::default());
+            launch_arguments(
+                &machines,
+                Path::new("/machine"),
+                Path::new("/machine"),
+                &file,
+                &offer,
+                Display::None,
+                None,
+                DriveCache::default(),
+                false,
+                false,
+                None,
+                None,
+                Some(icount),
+                VendorSpecificProp::ScsiHd,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        };
+        let error = launch("o2", Some(vec![3]), Icount::Shift(5)).unwrap_err();
+        assert!(error.contains("--icount 5; it takes 3 or off"), "{error}");
+        let error = launch("o2", Some(vec![]), Icount::Shift(3)).unwrap_err();
+        assert!(error.contains("takes no --icount shift"), "{error}");
+        launch("o2", Some(vec![3]), Icount::Shift(3)).unwrap();
+        launch("o2", Some(vec![]), Icount::Off).unwrap();
+        launch("o2", None, Icount::Shift(5)).unwrap();
     }
 
     #[test]

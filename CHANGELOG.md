@@ -21,6 +21,7 @@ New:
 - `run --icount off` runs a machine without instruction counting. On an O2 it
   also turns on `timer-cpu-time`, which could not be used before.
   `info --command` takes `--icount` too.
+- `--icount N` is refused when the machine does not list that shift.
 
 Fixes:
 - Installing IRIX on a busy computer no longer fails with "no reply from
