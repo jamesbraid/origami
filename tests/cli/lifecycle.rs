@@ -787,6 +787,34 @@ fn an_iris_machine_is_not_created_without_iris() {
     }
 }
 
+/// The script does not act on QEMU's option, which is all there is on macOS.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_qemu_asked_what_it_builds_goes_with_a_killed_origami() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let (qemu, pid) = (
+        support::fake_runtime(root).join("qemu-system-mips64"),
+        root.join("pid"),
+    );
+    std::fs::remove_file(&qemu).unwrap();
+    let body = format!("echo $$ $* > {}\nexec sleep 60\n", pid.display());
+    support::script(&qemu, &body);
+    let mut origami = support::origami(root).arg("presets").spawn().unwrap();
+    let asked = || std::fs::read_to_string(&pid).unwrap_or_default();
+    support::wait_until("QEMU to start", Duration::from_secs(30), || {
+        asked().ends_with('\n')
+    });
+    let asked = asked();
+    assert!(asked.contains("-run-with exit-with-parent=on"), "{asked}");
+    origami.kill().unwrap();
+    origami.wait().unwrap();
+    let left = format!("/proc/{}/cmdline", asked.split(' ').next().unwrap());
+    support::wait_until("QEMU to go", Duration::from_secs(10), || {
+        std::fs::read(&left).is_ok_and(|line| line.is_empty()) || !Path::new(&left).exists()
+    });
+}
+
 #[cfg(not(feature = "iris"))]
 #[test]
 fn iris_only_presets_are_listed_when_iris_can_run_them() {

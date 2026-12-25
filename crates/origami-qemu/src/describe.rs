@@ -443,8 +443,12 @@ pub(crate) fn ask_machineless<T>(
         "-display",
         "none",
     ]);
+    // QEMU does not exit when its input closes. On Android its parent is the spawn service.
+    #[cfg(all(unix, not(target_os = "android")))]
+    command.args(["-run-with", "exit-with-parent=on"]);
     let io = ChildIo::new(Io::Pipe, Io::Pipe, Io::Pipe);
-    let mut child = ManagedChild::spawn(command, io, cfg!(target_os = "android"))
+    // QEMU does not notice an Origami killed before it read its options, so tie it where we can.
+    let mut child = ManagedChild::spawn(command, io, cfg!(target_os = "linux"))
         .map_err(|error| format!("cannot start {}: {error}", qemu.display()))?;
     let (Some(stdin), Some(stdout)) = child.take_pipes() else {
         return Err("QEMU's standard streams are not piped".into());

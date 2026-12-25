@@ -77,6 +77,8 @@ Fixed:
   needs one of yours, such as the Indigo.
 - `origami input move` and `click X Y` say so when the machine's pointer cannot be
   put at a position. They reported the move as sent.
+- An Origami killed while it asked QEMU what it can build left that QEMU running.
+  On Windows it still does.
 - A start is refused when the machine was changed while it was starting. It went on with
   the old settings.
 - `origami console` always says when another client holds the console. It could
