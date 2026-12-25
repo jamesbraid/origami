@@ -49,6 +49,13 @@ macro_rules! errors {
                 match k { $(OrigamiErrorKind::$variant => f::ErrorKind::$kind),* }
             }
         }
+
+        /// The Kotlin class does not compile with a field named `message`.
+        #[test]
+        fn kotlin_has_another_name_for_the_message_of_every_error() {
+            let config = include_str!("../../uniffi.toml");
+            $(assert!(config.contains(concat!("CoreError.", stringify!($variant), ".message\" = ")));)*
+        }
     };
 }
 

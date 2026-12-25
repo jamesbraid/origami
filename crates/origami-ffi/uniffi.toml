@@ -9,5 +9,6 @@
 "CoreError.Io.message" = "summary"
 "CoreError.Protocol.message" = "summary"
 "CoreError.Engine.message" = "summary"
+"CoreError.NotMoved.message" = "summary"
 "CoreError.Cancelled.message" = "summary"
 "CoreError.Internal.message" = "summary"
