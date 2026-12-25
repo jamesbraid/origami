@@ -11,6 +11,7 @@
 //! - `ORIGAMI_WORKFLOW_PROM`: local IP27 boot PROM image
 //! - `ORIGAMI_RUNTIME_DIR`: directory containing `qemu-system-mips64` and tools
 //! - `ORIGAMI_WORKFLOW_GFX_DISK`: local graphical IRIX disk for Tier B desktop/VNC
+//! - `ORIGAMI_WORKFLOW_QEMU_BUILD`: a QEMU Meson build directory to boot with `--qemu`
 //! - `ORIGAMI_IRIS`: path to an external `iris` binary for dual-engine comparison
 //! - `ORIGAMI_PRODUCT`: optional product tree providing `bin/origami`
 
@@ -35,6 +36,10 @@ fn main() {
     let tier_a_skip = cfg.as_ref().map_or_else(
         || Some("ORIGAMI_WORKFLOW_DISK (or cached ORIGAMI_FUNCTIONAL_DISKS) is not set".into()),
         |c| c.skip_tier_a(),
+    );
+    let build_skip = cfg.as_ref().map_or_else(
+        || Some("ORIGAMI_WORKFLOW_QEMU_BUILD is not set".into()),
+        |c| c.skip_qemu_build(),
     );
     let gfx_skip = cfg.as_ref().map_or_else(
         || Some("ORIGAMI_WORKFLOW_GFX_DISK is not set".into()),
@@ -138,7 +143,7 @@ fn main() {
             &mut skipped,
             "workflow::agent_mcp_end_to_end",
             "tier-a",
-            tier_a_skip,
+            tier_a_skip.clone(),
             Box::new(move || tier_a::agent_mcp_end_to_end(c.as_deref().unwrap(), &s)),
         );
     }
@@ -154,7 +159,7 @@ fn main() {
         );
     }
     {
-        let c = cfg;
+        let c = cfg.clone();
         add_trial(
             &mut trials,
             &mut skipped,
@@ -162,6 +167,34 @@ fn main() {
             "tier-b",
             iris_skip,
             Box::new(move || tier_b::dual_engine_qemu_vs_iris(c.as_deref().unwrap())),
+        );
+    }
+    for (name, mode) in [
+        ("workflow::overlay_leaves_the_image_unchanged", "--overlay"),
+        (
+            "workflow::ephemeral_leaves_the_image_unchanged",
+            "--ephemeral",
+        ),
+    ] {
+        let c = cfg.clone();
+        add_trial(
+            &mut trials,
+            &mut skipped,
+            name,
+            "tier-a",
+            tier_a_skip.clone(),
+            Box::new(move || tier_a::image_is_unchanged(c.as_deref().unwrap(), mode)),
+        );
+    }
+    {
+        let c = cfg.clone();
+        add_trial(
+            &mut trials,
+            &mut skipped,
+            "workflow::boots_on_a_qemu_build_directory",
+            "tier-a",
+            build_skip,
+            Box::new(move || tier_a::boots_on_a_qemu_build_directory(c.as_deref().unwrap())),
         );
     }
 

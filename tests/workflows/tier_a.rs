@@ -1230,3 +1230,87 @@ fn run_mock_dongle(
         }
     }
 }
+
+/// Boot `machine`, change its disk, halt it cleanly.
+fn write_to_disk(sb: &Sandbox, machine: &Path, run_args: &[&str]) -> Result<(), String> {
+    let dir = machine.to_string_lossy();
+    let mut run = vec!["run", "-d", "--display", "none", "-m", &dir];
+    run.extend(run_args);
+    let said = sb.ok(&run)?;
+    // A disposable run has its own directory and is named by its session.
+    let (id, run_dir) = if run_args.contains(&"--ephemeral") {
+        let run_dir = parse_ephemeral_dir(&said)?;
+        (resolve_session_id(sb, &run_dir)?, run_dir)
+    } else {
+        (dir.to_string(), machine.join("state"))
+    };
+    let mut guard = VmGuard::new(sb, id.clone(), run_dir);
+    let boot = ["guest", "boot", "--to", "shell", "--timeout-ms", "420000"];
+    sb.ok([&boot[..], &["-m", &id]].concat())?;
+    let write = "echo written > /wf-mark; sync; cat /wf-mark";
+    let said = sb.json(["guest", "exec", "-m", &id, write])?;
+    if !said["stdout"].as_str().unwrap_or("").contains("written") {
+        return Err(format!("the guest did not write to its disk: {said}"));
+    }
+    sb.ok(["stop", "--halt", "-m", &id])?;
+    guard.disarm();
+    Ok(())
+}
+
+/// The image is byte for byte the same after a guest wrote to it through `mode`.
+pub fn image_is_unchanged(cfg: &WorkflowConfig, mode: &str) -> Result<(), String> {
+    let disk = cfg
+        .disk
+        .as_ref()
+        .ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
+    // Short, as sockets live under it.
+    let sb = Sandbox::new(cfg, if mode == "--ephemeral" { "ie" } else { "io" })?;
+    let copy = sb
+        .root
+        .join(disk.file_name().ok_or("the disk has no name")?);
+    fs::copy(disk, &copy).map_err(|e| e.to_string())?;
+    // A copy of a read-only image is read-only too, and could not fail this test.
+    let mut mode_bits = fs::metadata(&copy)
+        .map_err(|e| e.to_string())?
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    mode_bits.set_readonly(false);
+    fs::set_permissions(&copy, mode_bits).map_err(|e| e.to_string())?;
+    let before = sha256_file(&copy)?;
+
+    let machine = sb.root.join("m");
+    create_origin200(&sb, &machine, cfg.prom.as_deref(), &copy, "none", &[])?;
+    let mut run_args = vec![];
+    if mode == "--ephemeral" {
+        run_args.push(mode);
+        let file = machine.join("machine.toml");
+        let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let plain = text.replace("overlay = true", "overlay = false");
+        if plain == text {
+            return Err(format!("no overlay to turn off in {text}"));
+        }
+        fs::write(&file, plain).map_err(|e| e.to_string())?;
+    }
+    write_to_disk(&sb, &machine, &run_args)?;
+    let after = sha256_file(&copy)?;
+    if after != before {
+        return Err(format!("{mode} changed the image: {before} became {after}"));
+    }
+    Ok(())
+}
+
+/// `--qemu` with a Meson build directory, as an emulator developer runs it.
+pub fn boots_on_a_qemu_build_directory(cfg: &WorkflowConfig) -> Result<(), String> {
+    let disk = cfg
+        .disk
+        .as_ref()
+        .ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
+    let build = cfg
+        .qemu_build
+        .as_ref()
+        .ok_or("ORIGAMI_WORKFLOW_QEMU_BUILD is not set")?;
+    let sb = Sandbox::new(cfg, "qb")?;
+    let machine = sb.root.join("m");
+    create_origin200(&sb, &machine, cfg.prom.as_deref(), disk, "none", &[])?;
+    write_to_disk(&sb, &machine, &["--qemu", &build.to_string_lossy()])
+}

@@ -585,7 +585,8 @@ ORIGAMI_PRODUCT=/path/to/extracted/origami-<version> ORIGAMI_WORK=/scratch/it \
 `tests/workflows` drives the `origami` command and `origami mcp` against one
 booted IRIX guest: exec, file copies, a peripheral on a bound serial port, live
 debugging with GDB attached, and the MCP tools. It needs an IRIX disk that boots
-an Origin 200, which it does not write to, and takes about four minutes:
+an Origin 200, which it does not write to, and takes about ten minutes. Two tests
+copy the disk first and check that `--overlay` and `--ephemeral` leave it unchanged:
 
 ```sh
 ORIGAMI_RUNTIME_DIR="$(cargo xtask runtime)/libexec/origami" \
@@ -595,6 +596,8 @@ ORIGAMI_WORKFLOW_DISK=/path/to/ip27-irix.qcow2 \
 
 `ORIGAMI_WORKFLOW_GFX_DISK` (an Octane disk) adds the desktop and VNC test, and
 `ORIGAMI_IRIS` (an iris executable) adds the comparison of the two engines.
+`ORIGAMI_WORKFLOW_QEMU_BUILD` (a QEMU Meson build directory) adds a boot on that
+build with `--qemu`.
 Without a disk every test is listed as ignored.
 
 ## Display protocol version 4

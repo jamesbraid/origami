@@ -25,6 +25,7 @@ pub struct WorkflowConfig {
     pub gfx_disk: Option<PathBuf>,
     pub gfx_prom: Option<PathBuf>,
     pub iris_bin: Option<PathBuf>,
+    pub qemu_build: Option<PathBuf>,
     /// Short root inside the worktree (`.cache/wf`) so Unix sockets stay <= 100 bytes.
     pub scratch_root: PathBuf,
 }
@@ -34,6 +35,15 @@ impl WorkflowConfig {
         if self.disk.is_none() {
             return Some(
                 "ORIGAMI_WORKFLOW_DISK (or cached ORIGAMI_FUNCTIONAL_DISKS) is not set".into(),
+            );
+        }
+        None
+    }
+
+    pub fn skip_qemu_build(&self) -> Option<String> {
+        if self.disk.is_none() || self.qemu_build.is_none() {
+            return Some(
+                "ORIGAMI_WORKFLOW_DISK and ORIGAMI_WORKFLOW_QEMU_BUILD are not both set".into(),
             );
         }
         None
@@ -93,6 +103,7 @@ pub fn resolve_config() -> Option<WorkflowConfig> {
     let gfx_disk = env_path("ORIGAMI_WORKFLOW_GFX_DISK");
     let gfx_prom = env_path("ORIGAMI_WORKFLOW_GFX_PROM");
     let iris_bin = env_path("ORIGAMI_IRIS");
+    let qemu_build = env_path("ORIGAMI_WORKFLOW_QEMU_BUILD");
 
     if disk.is_none() && gfx_disk.is_none() && iris_bin.is_none() {
         return None;
@@ -107,6 +118,7 @@ pub fn resolve_config() -> Option<WorkflowConfig> {
         gfx_disk,
         gfx_prom,
         iris_bin,
+        qemu_build,
         scratch_root,
     })
 }
