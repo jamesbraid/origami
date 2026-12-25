@@ -134,8 +134,8 @@ fn quote_str(text: &str) -> String {
 
 /// The PROM iris runs, or none for the one built into it. It takes a PROM of
 /// up to 8 MiB, so not the whole flash of an IP35 node board.
-fn find_prom(dir: &Path) -> Option<PathBuf> {
-    let files = ["iris-prom.bin", "node0-flash.raw", "prom.bin"];
+fn find_prom(dir: &Path, build: &Build) -> Option<PathBuf> {
+    let files = ["iris-prom.bin", &build.boot_flash_file(), "prom.bin"];
     let mut files = files.into_iter().map(|name| dir.join("state").join(name));
     let taken = |file: &PathBuf| {
         fs::metadata(file).is_ok_and(|data| data.is_file() && data.len() <= 8 << 20)
@@ -759,7 +759,7 @@ pub fn launch(
         Console::L1 => Some(origami_machine::control::free_port()?),
         _ => None,
     };
-    let prom_path = find_prom(dir);
+    let prom_path = find_prom(dir, &build);
     let mut file = file.clone();
     file.network.forward = resolve_forwards(&file, opts.guest_stream.as_deref())?;
     let file = &file;
@@ -1194,16 +1194,31 @@ mod tests {
         assert!(resolve(&file).is_err());
     }
 
+    /// The machine's own PROM, under the name its file has where the module is listed.
     #[test]
-    fn a_node_flash_too_big_for_iris_leaves_it_its_own_prom() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("state")).unwrap();
-        let flash = dir.path().join("state/node0-flash.raw");
-        let file = fs::File::create(&flash).unwrap();
-        file.set_len(1 << 20).unwrap();
-        assert_eq!(find_prom(dir.path()), Some(flash));
-        file.set_len(16 << 20).unwrap();
-        assert_eq!(find_prom(dir.path()), None);
+    fn iris_runs_the_flash_of_a_node_board_that_it_can_hold() {
+        let listed = "format = 6\nproduct = \"origin2000-deskside\"\n\
+                      memory_per_node = \"256MiB\"\n[[module]]\nat = \"1\"\n\
+                      type = \"origin2000\"\nnodes = [1, 1]\n";
+        for (file, name) in [
+            (
+                machine("origin2000-deskside", &[1, 1], "r10000-180mhz-1mb"),
+                "node0-flash.raw",
+            ),
+            (MachineFile::parse(listed).unwrap(), "1-node0-flash.raw"),
+        ] {
+            let build = resolve(&file).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir(dir.path().join("state")).unwrap();
+            assert_eq!(find_prom(dir.path(), &build), None);
+            let flash = dir.path().join("state").join(name);
+            let file = fs::File::create(&flash).unwrap();
+            file.set_len(1 << 20).unwrap();
+            assert_eq!(find_prom(dir.path(), &build), Some(flash));
+            // An IP35 board's is too big, and iris has a PROM of its own.
+            file.set_len(16 << 20).unwrap();
+            assert_eq!(find_prom(dir.path(), &build), None);
+        }
     }
 
     #[test]

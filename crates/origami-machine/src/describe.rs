@@ -1333,6 +1333,16 @@ impl Build {
         self
     }
 
+    /// The file of the first node board's flash, which not every engine lists.
+    pub fn boot_flash_file(&self) -> String {
+        let mut flash = Store::new("node0-flash", 0, "boot-prom");
+        let module = self.modules.iter().find(|m| !m.nodes.is_empty());
+        flash.at = module.map(|module| module.at.clone());
+        flash.by_place = self.listed;
+        place_stores(std::slice::from_mut(&mut flash), &[]);
+        flash.file()
+    }
+
     /// What the engine calls the slot machine.toml calls `name`.
     pub fn engine_slot<'a>(&'a self, name: &'a str) -> &'a str {
         let slot = self.slots().find(|slot| slot.name == name);
