@@ -14,6 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const CONNECT: Duration = Duration::from_secs(2);
+/// How long a command waits for its machine's runner, which a busy host can
+/// hold back for seconds.
+const REPLY: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Summary row for one active runner discovered by `origami ps`.
@@ -176,19 +179,24 @@ fn probe_entry(id: &str, json_path: &Path) -> Option<SessionInfo> {
 }
 
 /// A control connection to the machine's runner, or None when the record
-/// names none or nothing answers there.
-fn connect(record: &Record) -> Option<Client> {
+/// names none or nothing is there. A runner that is there but silent is an error.
+fn connect(record: &Record) -> Result<Option<Client>> {
     if record.control_port == 0 && record.control_socket.is_none() {
-        return None;
+        return Ok(None);
     }
-    let mut client = Client::connect_endpoint(
+    let Ok(mut client) = Client::connect_endpoint(
         record.control_port,
         record.control_socket.as_deref(),
         CONNECT,
-    )
-    .ok()?;
-    client.ping().ok()?;
-    Some(client)
+    ) else {
+        return Ok(None);
+    };
+    client.set_reply_timeout(REPLY);
+    match client.ping() {
+        Ok(_) => Ok(Some(client)),
+        Err(error @ ClientError::Timeout) => Err(error.into()),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The record of the machine in `dir` if it is running: QEMU answers QMP, or,
@@ -196,7 +204,7 @@ fn connect(record: &Record) -> Option<Client> {
 pub fn running(dir: &Path) -> Result<Option<Record>> {
     match read(dir) {
         Ok(record) if record.qmp_port == 0 && record.qmp_socket.is_none() => {
-            Ok(connect(&record).map(|_| record))
+            Ok(connect(&record)?.map(|_| record))
         }
         _ => qemu::running(dir),
     }
@@ -208,7 +216,7 @@ pub fn reset(dir: &Path) -> Result<()> {
     if record.qmp_port != 0 || record.qmp_socket.is_some() {
         return qemu::reset(dir);
     }
-    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    let mut client = connect(&record)?.ok_or("the machine's runner does not answer")?;
     client
         .call_data(&Request::Reset {})
         .map_err(|e| format!("reset: {e}"))?;
@@ -237,7 +245,7 @@ pub fn status_json(dir: &Path) -> Result<Option<serde_json::Value>> {
         }
         Err(e) => return Err(e),
     };
-    let Some(mut client) = connect(&record) else {
+    let Some(mut client) = connect(&record)? else {
         return Ok(None);
     };
     let data = client
@@ -277,7 +285,7 @@ pub fn drive_load_from(
         .into());
     }
     let record = read(dir)?;
-    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    let mut client = connect(&record)?.ok_or("the machine's runner does not answer")?;
     let (mut reader, mut writer) = io::pipe()?;
     let src_owned = src.to_path_buf();
     let is_dir = meta.file_type().is_dir();
@@ -358,7 +366,7 @@ pub fn drive_eject(dir: &Path, drive: Option<&str>) -> Result<()> {
 /// Eject a tape drive and unpack the extracted `.tap` → `.tar` stream into `extract_dir`.
 pub fn drive_eject_extract(dir: &Path, drive: Option<&str>, extract_dir: &Path) -> Result<()> {
     let record = read(dir)?;
-    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    let mut client = connect(&record)?.ok_or("the machine's runner does not answer")?;
     client
         .drive_eject_extract_with(drive, |r| {
             origami_media::tap::unpack_tar_to_dir(r, extract_dir)
@@ -418,7 +426,8 @@ fn guest_client(dir: &Path, timeout: Duration) -> Result<Client> {
 
 /// Classify the active guest console prompt (`GET /v1/guest/state`).
 pub fn guest_state(dir: &Path, line: &str) -> Result<serde_json::Value> {
-    let mut client = guest_client(dir, CONNECT)?;
+    let record = read(dir)?;
+    let mut client = connect(&record)?.ok_or("the machine's runner does not answer")?;
     client
         .guest_state(line)
         .map_err(|e| format!("guest state: {e}").into())
@@ -769,6 +778,14 @@ pub fn port_unbind(dir: &Path, name: &str) -> Result<serde_json::Value> {
     )
 }
 
+/// [`connect`], for logs that can be read from their files without the runner.
+fn connect_for_logs(record: &Record) -> Option<Client> {
+    connect(record).unwrap_or_else(|error| {
+        eprintln!("origami: {error}; reading the log files instead");
+        None
+    })
+}
+
 /// Read logs via `GET /v1/logs` if a runner answers, or `Ok(None)` when stopped.
 pub fn logs_read(
     dir: &Path,
@@ -786,7 +803,7 @@ pub fn logs_read(
         }
         Err(e) => return Err(e),
     };
-    let Some(mut client) = connect(&record) else {
+    let Some(mut client) = connect_for_logs(&record) else {
         return Ok(None);
     };
     let data = client
@@ -817,7 +834,7 @@ pub fn logs_follow(
         }
         Err(e) => return Err(e),
     };
-    let Some(mut client) = connect(&record) else {
+    let Some(mut client) = connect_for_logs(&record) else {
         return Ok(false);
     };
     client
@@ -840,7 +857,7 @@ pub fn logs_follow(
 /// Stream live classic libpcap frames (`GET /v1/net/pcap`) into `out`.
 pub fn stream_pcap(dir: &Path, out: impl Write) -> Result<()> {
     let record = read(dir)?;
-    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    let mut client = connect(&record)?.ok_or("the machine's runner does not answer")?;
     client
         .stream_pcap(out)
         .map_err(|e| format!("net pcap: {e}").into())
@@ -999,7 +1016,7 @@ pub fn debug_raw(dir: &Path, command: &str, hmp: bool) -> Result<serde_json::Val
 
 fn call_json(dir: &Path, what: &str, req: &Request) -> Result<serde_json::Value> {
     let record = read(dir)?;
-    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    let mut client = connect(&record)?.ok_or("the machine's runner does not answer")?;
     client
         .call_data(req)
         .map_err(|e| format!("{what}: {e}").into())
@@ -1122,7 +1139,7 @@ pub fn console_line(dir: &Path, line: &str) -> Result<()> {
         // A record from an older origami: QEMU's own console is the one.
         return qemu::console_direct(&record);
     }
-    let Some(client) = connect(&record) else {
+    let Some(client) = connect(&record)? else {
         if record.control_socket.is_some() {
             return Err("the machine's private control socket does not answer".into());
         }
@@ -1158,7 +1175,7 @@ pub fn console_line(dir: &Path, line: &str) -> Result<()> {
 // A WebSocket console carries bytes only, so a second HTTP connection listens
 // for SSE notices about this one and prints them.
 fn watch_notices(record: &Record, conn: u64) {
-    let Some(mut client) = connect(record) else {
+    let Ok(Some(mut client)) = connect(record) else {
         return;
     };
     if client.subscribe_events().is_err() {
@@ -1280,5 +1297,70 @@ mod tests {
         }
         let error = CreateOnWrite(dir.path(), None).write(b"x").unwrap_err();
         assert!(error.to_string().contains(dir.path().to_str().unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod slow_runner_tests {
+    use super::*;
+    use origami_machine::control::write;
+    use origami_protocol::{Conn, Handler, Outcome, Reply, Server};
+    use std::sync::Arc;
+
+    /// A runner that takes its time over a request, as on a loaded PC.
+    struct SlowRunner;
+
+    impl Handler for SlowRunner {
+        fn engine(&self) -> String {
+            "test".into()
+        }
+
+        fn handle(&self, _: &Conn, _: Request) -> Outcome {
+            thread::sleep(Duration::from_secs(3));
+            Outcome::Reply(Reply::ok())
+        }
+    }
+
+    fn machine(record: Record) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        write(dir.path(), &record).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_command_waits_for_a_slow_runner() {
+        let server = Server::bind("127.0.0.1:0", Arc::new(SlowRunner)).unwrap();
+        let dir = machine(Record {
+            control_port: server.local_addr().port(),
+            ..Default::default()
+        });
+        reset(dir.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_runner_is_reported_at_once() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap()
+            .port();
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        for record in [
+            Record {
+                control_port: port,
+                ..Default::default()
+            },
+            Record {
+                control_socket: Some(stale),
+                ..Default::default()
+            },
+        ] {
+            let started = Instant::now();
+            assert!(running(machine(record).path()).unwrap().is_none());
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
     }
 }

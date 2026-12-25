@@ -239,6 +239,11 @@ impl Client {
         })
     }
 
+    /// Allow replies `timeout`, where it differs from what connecting is allowed.
+    pub fn set_reply_timeout(&mut self, timeout: Duration) {
+        self.default_timeout = timeout;
+    }
+
     /// Fetch the server's OpenAPI 3.1 schema (`GET /openapi.json`).
     pub fn openapi(&mut self) -> Result<Value, ClientError> {
         let resp = self.http_call("GET", "/openapi.json", &[], &[], self.default_timeout)?;
