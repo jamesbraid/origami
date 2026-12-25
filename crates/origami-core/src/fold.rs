@@ -4,7 +4,7 @@
 use disk_detect::image;
 use origami_machine::dir::MachineDir;
 use origami_machine::{disk_format, Drive, Result};
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -25,22 +25,19 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// Refused while an iris that Origami did not start has the file open. iris
-    /// locks `PATH.lock`, and goes on without where the disk cannot lock.
+    /// Refused while an iris that Origami did not start has the writes open.
     pub fn take(dir: MachineDir, drive: Drive, at: PathBuf) -> Result<Self> {
-        let mut path = at.clone().into_os_string();
-        path.push(".lock");
-        let lock = File::open(path).ok();
-        if let Some(Err(TryLockError::WouldBlock)) = lock.as_ref().map(File::try_lock) {
-            return Err(
-                format!("{} is in use by another iris; stop it first", at.display()).into(),
-            );
-        }
+        // Of the overlay folders, iris's hold a CHD and QEMU's do not.
+        let file = match at.is_dir() {
+            true => Some(at.join("diff.chd")).filter(|diff| diff.exists()),
+            false => Some(at.clone()),
+        };
+        let lock = file.map(|file| lock_iris_out(&file)).transpose()?;
         Ok(Self {
             dir,
             drive,
             at,
-            _lock: lock,
+            _lock: lock.flatten(),
         })
     }
 
@@ -323,6 +320,40 @@ fn remove_if_there(path: &Path) -> Result<()> {
     }
 }
 
+/// Take the lock an iris takes on `file` before it writes there: `FILE.lock`,
+/// which stays, as another may hold it by then. None where iris cannot lock either.
+fn lock_iris_out(file: &Path) -> Result<Option<File>> {
+    let mut path = file.as_os_str().to_owned();
+    path.push(".lock");
+    let open = |writable| {
+        let mut options = OpenOptions::new();
+        options.read(true).write(writable).create(writable);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        options.open(&path)
+    };
+    // One that another user made can still be locked.
+    let lock = match open(true).or_else(|_| open(false)) {
+        Ok(lock) => lock,
+        Err(e) if matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::NotFound) => {
+            return Ok(None)
+        }
+        Err(e) => return Err(format!("{}: {e}", Path::new(&path).display()).into()),
+    };
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "{} is in use by another iris; stop it first",
+            file.display()
+        )
+        .into()),
+        Err(TryLockError::Error(_)) => Ok(None),
+    }
+}
+
 fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
@@ -386,15 +417,7 @@ mod tests {
             "name": "disk", "type": "disk", "image": "drives/disk.raw", "bus": 0, "target": 1,
         });
         let drive: Drive = serde_json::from_value(drive).unwrap();
-        let theirs = File::create(drives.join("disk.raw.overlay.lock")).unwrap();
-        theirs.lock().unwrap();
-        let take = || Held::take(MachineDir::new(root.path()), drive.clone(), at.clone());
-        let error = take().err().unwrap().to_string();
-        assert!(error.contains("in use by another iris"), "{error}");
-        drop(theirs);
-        let mut held = take().unwrap();
-        // Ours is held in turn.
-        assert!(take().is_err());
+        let mut held = Held::take(MachineDir::new(root.path()), drive, at).unwrap();
         let copy = held.fold(&|_, _| Ok(())).unwrap();
         assert!(root.path().join(&copy).exists());
         assert!(!held.finished().unwrap());
@@ -405,5 +428,48 @@ mod tests {
         held.drive.image = copy.clone();
         assert!(!held.finished().unwrap());
         assert!(root.path().join(copy).exists() && !held.receipt().exists());
+    }
+
+    #[test]
+    fn no_iris_writes_to_a_disk_while_it_is_folded() {
+        let root = tempfile::tempdir().unwrap();
+        let drive = serde_json::json!({
+            "name": "disk", "type": "disk", "image": "disk.chd", "bus": 0, "target": 1,
+        });
+        let drive: Drive = serde_json::from_value(drive).unwrap();
+        let take = |at: &Path| Held::take(MachineDir::new(root.path()), drive.clone(), at.into());
+        let beside = root.path().join("disk.chd.diff.chd");
+        let folder = root.path().join("state/iris-overlays/slot");
+        fs::create_dir_all(&folder).unwrap();
+        for (at, diff) in [
+            (&beside, beside.clone()),
+            (&folder, folder.join("diff.chd")),
+        ] {
+            fs::write(&diff, b"writes").unwrap();
+            let lock = diff.with_extension("chd.lock");
+            // QEMU made the file, so there is no lock beside it yet.
+            let held = take(at).unwrap();
+            let theirs = OpenOptions::new().write(true).open(&lock).unwrap();
+            assert!(matches!(theirs.try_lock(), Err(TryLockError::WouldBlock)));
+            drop(held);
+            theirs.try_lock().unwrap();
+            let error = take(at).err().unwrap().to_string();
+            assert!(error.contains("in use by another iris"), "{error}");
+            drop(theirs);
+
+            #[cfg(unix)]
+            {
+                let elsewhere = root.path().join("elsewhere");
+                fs::remove_file(&lock).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
+                assert!(take(at).is_err() && !elsewhere.exists());
+            }
+        }
+        // QEMU's folder has no use for one.
+        let folder = root.path().join("state/overlays/slot");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("disk.qcow2"), b"writes").unwrap();
+        take(&folder).unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
     }
 }

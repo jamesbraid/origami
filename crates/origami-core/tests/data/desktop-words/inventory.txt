@@ -1453,6 +1453,7 @@
 "{} is not over {}"
 "{} is unfinished; start and stop the machine once"
 "{} {message}"
+"{}: {e}"
 
 == origami-core/src/hinv.rs
 " Processor"
