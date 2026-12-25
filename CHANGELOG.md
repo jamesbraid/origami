@@ -111,6 +111,8 @@ Fixed:
   slow one as absent.
 - iris: `stop` and the console no longer give up on a busy runner after 2
   seconds.
+- Importing an exported machine works when a raw or qcow2 disk inside it has
+  `overlay` on. It was refused, and the message blamed the disk's format.
 - An external iris puts a drive of the second SCSI bus on that bus. It attached
   the drive to bus 0 without saying so.
 - `config upgrade` removes `timer-cpu-time` from a machine when QEMU no longer

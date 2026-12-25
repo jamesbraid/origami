@@ -905,6 +905,59 @@ mod tests {
     }
 
     #[test]
+    fn imported_raw_disk_keeps_the_writes_iris_saved_for_it() {
+        let (root, _core, machine) = fixture();
+        let source = std::path::Path::new(machine.key());
+        fs::create_dir_all(source.join("drives")).unwrap();
+        let base = source.join("drives/disk.raw");
+        fs::write(&base, vec![7; 512]).unwrap();
+        let mut file = origami_machine::read_machine(source).unwrap();
+        file.drive.push(origami_machine::Drive {
+            name: "Disk".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: "drives/disk.raw".into(),
+            read_only: false,
+            overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
+        });
+        origami_machine::write_machine(source, &file).unwrap();
+        let record = "state/disks/disk-1.raw.base";
+        fs::create_dir_all(source.join(record)).unwrap();
+        let identity = origami_machine::protected_media::BaseIdentity::read(&base).unwrap();
+        fs::write(
+            source.join(record).join("base.json"),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
+        let writes = "state/disks/disk-1.raw.overlay";
+        fs::write(source.join(writes), b"guest writes").unwrap();
+        let exported = root.path().join("staged/Indy");
+        assert_eq!(
+            machine.export_snapshot(&exported).unwrap().wait(None),
+            OperationState::Succeeded
+        );
+        let second = Core::new(
+            Config::new(root.path().join("imported")),
+            vec![Arc::new(FakeEngine::new())],
+            None,
+        )
+        .unwrap();
+        let op = second.import_snapshot(&exported, "Restored").unwrap();
+        assert_eq!(op.wait(None), OperationState::Succeeded);
+        let restored = root.path().join("imported/Restored");
+        let rebound: origami_machine::protected_media::BaseIdentity =
+            serde_json::from_slice(&fs::read(restored.join(record).join("base.json")).unwrap())
+                .unwrap();
+        assert!(rebound.matches(&restored.join("drives/disk.raw")).unwrap());
+        assert_eq!(fs::read(restored.join(writes)).unwrap(), b"guest writes");
+    }
+
+    #[test]
     fn imports_machine_with_private_qcow2_disk() {
         let (root, _core, machine) = fixture();
         let source = std::path::Path::new(machine.key());

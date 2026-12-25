@@ -66,6 +66,13 @@ impl Engine for TestEngine {
 #[test]
 #[ignore = "requires a QEMU image tool"]
 fn qemu_overlay_survives_core_archive_round_trip() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../origami-qemu/tests/fixtures/synthetic.chd");
+    round_trip("chd", std::fs::read(fixture).unwrap());
+    round_trip("raw", vec![7; 8 * 1024 * 1024]);
+}
+
+fn round_trip(format: &str, base_bytes: Vec<u8>) {
     use std::os::unix::fs::DirBuilderExt;
     let tool = PathBuf::from(std::env::var_os("ORIGAMI_TEST_QEMU_IMG").unwrap());
     let root = tempfile::tempdir().unwrap();
@@ -109,10 +116,8 @@ fn qemu_overlay_survives_core_archive_round_trip() {
     let source = Path::new(machine.key());
     let drives = source.join("drives");
     std::fs::create_dir_all(&drives).unwrap();
-    let base = drives.join("disk.chd");
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../origami-qemu/tests/fixtures/synthetic.chd");
-    let base_bytes = std::fs::read(fixture).unwrap();
+    let image = format!("drives/disk.{format}");
+    let base = source.join(&image);
     std::fs::write(&base, &base_bytes).unwrap();
     let mut digest = origami_machine::protected_media::ImportDigest::new();
     digest.update(&base_bytes);
@@ -125,7 +130,7 @@ fn qemu_overlay_survives_core_archive_round_trip() {
         kind: "disk".into(),
         bus: 0,
         target: 1,
-        image: "drives/disk.chd".into(),
+        image: image.clone(),
         read_only: false,
         overlay: true,
         vendor: None,
@@ -155,7 +160,7 @@ fn qemu_overlay_survives_core_archive_round_trip() {
         "-f".as_ref(),
         "qcow2".as_ref(),
         "-F".as_ref(),
-        "chd".as_ref(),
+        format.as_ref(),
         "-b".as_ref(),
         base.as_os_str(),
         overlay.as_os_str(),
@@ -209,14 +214,11 @@ fn qemu_overlay_survives_core_archive_round_trip() {
         disk.as_os_str(),
         raw.as_os_str(),
     ]);
-    assert_eq!(
-        std::fs::read(restored.join("drives/disk.chd")).unwrap(),
-        base_bytes
-    );
+    assert_eq!(std::fs::read(restored.join(&image)).unwrap(), base_bytes);
     assert!(
         origami_machine::protected_media::BaseIdentity::read_managed(
             &restored,
-            &restored.join("drives/disk.chd")
+            &restored.join(&image)
         )
         .unwrap()
         .is_some()

@@ -339,7 +339,7 @@
 "A machine with that name already exists."
 "All archive drives must be stored inside its drives folder."
 "An archive drive image is invalid."
-"Archive import supports raw or qcow2 disks and ISO CDs."
+"Archive import supports raw, qcow2 or CHD disks and ISO CDs."
 "Archives with protected disk bases or overlays need migration before import."
 "Choose an app-owned archive staging directory."
 "Copying machine files"

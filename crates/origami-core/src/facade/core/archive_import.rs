@@ -214,6 +214,31 @@ fn has_overlays(root: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// Iris refuses a raw disk's saved writes unless their record names the image's new place.
+fn rebind_raw_writes(
+    stage: &Path,
+    drive: &origami_machine::Drive,
+    base: &Path,
+    destination: &Path,
+    check: impl Fn() -> origami_machine::Result<()>,
+) -> origami_machine::Result<()> {
+    use origami_machine::protected_media::BaseIdentity;
+    for writes in origami_machine::iris_disk_writes(stage, drive)? {
+        let record = writes.with_extension("base").join("base.json");
+        if writes.extension().is_none_or(|ext| ext != "overlay") || !record.is_file() {
+            continue;
+        }
+        if fs::metadata(&record)?.len() > 4096 {
+            return Err("The archive overlay metadata is invalid.".into());
+        }
+        let old: BaseIdentity = serde_json::from_slice(&fs::read(&record)?)?;
+        let rebound = old.rebind_copy_checked(base, destination, &check)?;
+        fs::write(&record, serde_json::to_vec(&rebound)?)?;
+        File::open(record)?.sync_all()?;
+    }
+    Ok(())
+}
+
 fn rebind_overlays(
     file: &MachineFile,
     stage: &Path,
@@ -248,11 +273,17 @@ fn rebind_overlays(
     };
     for drive in &file.drive {
         let image = Path::new(&drive.image);
-        if image.extension().and_then(|s| s.to_str()) != Some("chd") {
-            continue;
-        }
         let external = image.is_absolute();
         let base = stage.join(image);
+        if image.extension().and_then(|s| s.to_str()) != Some("chd") {
+            if !drive.overlay {
+                continue;
+            }
+            if !external {
+                rebind_raw_writes(stage, drive, &base, &destination.join(image), check)
+                    .map_err(map_error)?;
+            }
+        }
         let slot = format!("{}:{}", drive.bus, drive.target);
         let legacy = format!("{slot}:{}", drive.name);
         let candidates = [
@@ -405,16 +436,14 @@ fn validate_archive(file: &MachineFile, root: &Path) -> CoreResult<()> {
             ));
         }
         let ext = path.extension().and_then(|s| s.to_str());
-        if (drive.overlay && ext != Some("chd"))
-            || !matches!(
-                (drive.kind.as_str(), ext),
-                ("disk", Some("raw" | "img" | "qcow2" | "chd"))
-                    | ("cdrom", Some("iso" | "raw" | "img"))
-            )
-        {
+        if !matches!(
+            (drive.kind.as_str(), ext),
+            ("disk", Some("raw" | "img" | "qcow2" | "chd"))
+                | ("cdrom", Some("iso" | "raw" | "img"))
+        ) {
             return Err(CoreError::new(
                 ErrorKind::Unsupported,
-                "Archive import supports raw or qcow2 disks and ISO CDs.",
+                "Archive import supports raw, qcow2 or CHD disks and ISO CDs.",
             ));
         }
         if ext == Some("qcow2") {
