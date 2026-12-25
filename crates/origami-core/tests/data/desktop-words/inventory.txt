@@ -1770,6 +1770,8 @@
 "Tezro IP59"
 "Tezro rack"
 "Tezro rack IP59"
+"built in"
+"built-in graphics"
 "no graphics"
 "settings: "
 "{:preset$}  {:machine$}  {:>cpus$}  GRAPHICS\n"

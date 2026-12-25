@@ -1969,7 +1969,11 @@ impl MachineInner {
         let (product, has_display) = {
             let model = self.model.lock().unwrap();
             let engine = self.engine.info().id;
-            let shown = origami_machine::graphics::has_graphics(&model.graphics, &engine);
+            let shown = origami_machine::graphics::has_graphics(
+                &model.graphics,
+                &engine,
+                model.topology.as_deref(),
+            );
             (model.product.clone(), shown)
         };
         let heads = frames.as_ref().map_or_else(Vec::new, |frames| {

@@ -637,6 +637,7 @@ impl Core {
                         has_display: origami_machine::graphics::has_graphics(
                             &file.pipe,
                             &file.engine.id,
+                            file.machine.topology.as_deref(),
                         ),
                         topology: file.machine.topology,
                         nodes: file.machine.nodes,

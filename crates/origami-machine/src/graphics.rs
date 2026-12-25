@@ -689,10 +689,16 @@ pub fn show_lines(machines: &Machines, topology: &str, pipes: &[Pipe]) -> Vec<St
     lines
 }
 
+/// Whether `topology` has its graphics on the system board. QEMU's machine
+/// list has no record for these, as there is nothing to choose.
+pub fn built_in(topology: &str) -> bool {
+    matches!(topology, "o2" | "o2plus" | "magnum")
+}
+
 /// Whether a machine file with `pipes` for `engine` has a screen. An iris
 /// machine has its board built in, so its file lists none.
-pub fn has_graphics(pipes: &[Pipe], engine: &str) -> bool {
-    !pipes.is_empty() || engine == "iris"
+pub fn has_graphics(pipes: &[Pipe], engine: &str, topology: Option<&str>) -> bool {
+    !pipes.is_empty() || engine == "iris" || topology.is_some_and(built_in)
 }
 
 /// The name of `family` wherever the catalogue offers it.
@@ -1179,8 +1185,10 @@ mod tests {
     }
 
     #[test]
-    fn an_iris_machine_has_graphics_without_a_pipe() {
-        assert!(has_graphics(&[], "iris"));
-        assert!(!has_graphics(&[], "qemu"));
+    fn a_machine_with_built_in_graphics_needs_no_pipe() {
+        assert!(has_graphics(&[], "iris", Some("origin200")));
+        assert!(has_graphics(&[], "qemu", Some("o2")));
+        assert!(!has_graphics(&[], "qemu", Some("origin200")));
+        assert!(!has_graphics(&[], "qemu", None));
     }
 }

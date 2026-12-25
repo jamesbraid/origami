@@ -327,7 +327,7 @@ pub fn has_default_display(
 ) -> crate::Result<bool> {
     let request = graphics_request(name, None, None, Default::default(), None);
     crate::graphics::select(machines, &offering.topology, offering.nodes, &request)
-        .map(|pipes| !pipes.is_empty())
+        .map(|pipes| !pipes.is_empty() || crate::graphics::built_in(&offering.topology))
 }
 
 /// The graphics request a preset makes, with `product`, `slot` and
@@ -466,6 +466,7 @@ mod tests {
             ("origin200-1", false),
             ("origin200-rad4", true),
             ("fuel-1", true),
+            ("o2", true),
         ] {
             let offering = preset(&machines, name).unwrap();
             assert_eq!(

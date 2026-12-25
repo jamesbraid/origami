@@ -1050,7 +1050,11 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             }
             let offer = loaded.offering()?;
             let display = args.display.resolve_for(
-                graphics::has_graphics(&file.pipe, &file.engine.id),
+                graphics::has_graphics(
+                    &file.pipe,
+                    &file.engine.id,
+                    file.machine.topology.as_deref(),
+                ),
                 args.detach,
             )?;
             if let Some(warning) = no_desktop_warning(display, |name| {

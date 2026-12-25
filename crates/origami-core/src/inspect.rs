@@ -112,7 +112,8 @@ pub fn show(engine: &dyn Engine, dir: &Path) -> std::result::Result<Report, Inco
             listing::plural(offer.nodes, "node"),
             file.machine.memory_per_node,
         ));
-        if file.pipe.is_empty() && graphics::has_graphics(&file.pipe, &file.engine.id) {
+        let topology = file.machine.topology.as_deref();
+        if file.pipe.is_empty() && graphics::has_graphics(&file.pipe, &file.engine.id, topology) {
             report.detail("graphics: built into the machine");
         } else {
             for line in graphics::show_lines(machines, &offer.topology, &file.pipe) {

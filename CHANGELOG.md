@@ -59,6 +59,8 @@ Fixes:
 - Starting or changing a stopped machine no longer fails with "stop the
   machine before" because another command was looking at it.
 - O2: a new machine starts with the right date.
+- O2: `origami run` opens a window, as it does for other machines with
+  graphics. `presets`, `show` and the apps said an O2 has no graphics.
 - O2: rebooting from IRIX reaches the PROM again. It stalled as IRIX went
   down, and the machine had to be reset.
 - O2: a machine no longer stops with a QEMU crash when the guest changes the

@@ -776,7 +776,7 @@ octane-impact                Octane                   1  SI
 octane2-impact               Octane2                  1  SI
 octane2-vpro                 Octane2                  1  VPro V12
 fuel-1                       Fuel                     1  VPro V12
-o2                           O2                       1  none
+o2                           O2                       1  built in
 tezro                        Tezro                    4  VPro V12
 
 Everything here is experimental.
@@ -1281,7 +1281,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   fuel-mac-eeprom (file)
   idle-detect (boolean), default off (approximated)
 
-o2: O2, 1 CPU, 1024 MiB per node, no graphics
+o2: O2, 1 CPU, 1024 MiB per node, built-in graphics
 
 Settings (create --set NAME[.SLOT]=VALUE):
   password-clear-input (0|1), preset sets 1

@@ -206,8 +206,8 @@ pub fn table_with(machines: &Machines, iris: Option<&Machines>) -> Result<String
     let own = ordered(machines).into_iter().map(|p| (machines, p, false));
     for (machines, (name, offering), iris_only) in own.chain(extra.into_iter().flatten()) {
         let pipes = default_pipes(machines, &name, offering)?;
-        let graphics = if pipes.is_empty() && declares_display(offering) {
-            "graphics".to_string()
+        let graphics = if pipes.is_empty() && built_in_graphics(offering) {
+            "built in".to_string()
         } else if pipes.is_empty() {
             "none".to_string()
         } else {
@@ -359,13 +359,14 @@ pub fn detail(machines: &Machines, name: &str) -> Result<String> {
     detail_of(machines, name, offering)
 }
 
-/// Whether the offering's engine declares a display. An engine with no
+/// Whether the offering has graphics with no choice of board. An engine with no
 /// graphics records (iris) says so in its own data instead.
-fn declares_display(offering: &Offering) -> bool {
-    offering
-        .engine
-        .values()
-        .any(|data| data["display"].as_bool() == Some(true))
+fn built_in_graphics(offering: &Offering) -> bool {
+    graphics::built_in(&offering.topology)
+        || offering
+            .engine
+            .values()
+            .any(|data| data["display"].as_bool() == Some(true))
 }
 
 fn detail_of(machines: &Machines, name: &str, offering: &Offering) -> Result<String> {
@@ -377,7 +378,7 @@ fn detail_of(machines: &Machines, name: &str, offering: &Offering) -> Result<Str
         crate::profiles::default_memory(offering)
     );
     match pipes.as_slice() {
-        [] if declares_display(offering) => header.push_str("graphics"),
+        [] if built_in_graphics(offering) => header.push_str("built-in graphics"),
         [] => header.push_str("no graphics"),
         pipes => {
             let fitted: Vec<_> = pipes
@@ -533,7 +534,7 @@ octane-impact                Octane                   1  SI
 octane2-impact               Octane2                  1  SI
 octane2-vpro                 Octane2                  1  VPro V12
 fuel-1                       Fuel                     1  VPro V12
-o2                           O2                       1  none
+o2                           O2                       1  built in
 tezro                        Tezro                    4  VPro V12
 
 Everything here is experimental.
@@ -547,7 +548,7 @@ Details and graphics choices: origami presets PRESET
         let machines = crate::test_machines();
         let o2 = detail(&machines, "o2").unwrap();
         assert!(
-            o2.starts_with("o2: O2, 1 CPU, 1024 MiB per node, no graphics"),
+            o2.starts_with("o2: O2, 1 CPU, 1024 MiB per node, built-in graphics"),
             "{o2}"
         );
         for line in [
@@ -565,22 +566,22 @@ Details and graphics choices: origami presets PRESET
     #[test]
     fn an_iris_offering_with_a_display_is_not_called_headless() {
         let mut machines = crate::test_machines();
-        let offering = machines
-            .offerings
-            .iter_mut()
-            .find(|o| o.id == "o2.1")
-            .unwrap();
+        let id = crate::preset(&machines, "origin200-1").unwrap().id.clone();
+        let offering = machines.offerings.iter_mut().find(|o| o.id == id).unwrap();
         offering
             .engine
             .insert("iris".into(), serde_json::json!({"display": true}));
-        let text = detail(&machines, "o2").unwrap();
+        let text = detail(&machines, "origin200-1").unwrap();
         assert!(
-            text.starts_with("o2: O2, 1 CPU, 1024 MiB per node, graphics\n"),
+            text.lines().next().unwrap().ends_with("built-in graphics"),
             "{text}"
         );
         let table = table(&machines).unwrap();
-        let row = table.lines().find(|line| line.starts_with("o2 ")).unwrap();
-        assert!(row.ends_with("graphics"), "{row}");
+        let row = table
+            .lines()
+            .find(|line| line.starts_with("origin200-1 "))
+            .unwrap();
+        assert!(row.ends_with("built in"), "{row}");
     }
 
     #[test]
