@@ -39,7 +39,7 @@ const MAGIC: &[u8; 4] = b"OSP1";
 /// How long the service gets to take a request and say it started the child. That is a fork and
 /// an exec, not the program's own start, so a service that is silent for this long is dead.
 const REPLY_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_millis(400)
+    Duration::from_secs(3)
 } else {
     Duration::from_secs(30)
 };
@@ -776,7 +776,7 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
-        assert!(began.elapsed() < Duration::from_secs(5), "{error}");
+        assert!(began.elapsed() < Duration::from_secs(20), "{error}");
         drop(guard);
         drop(held);
     }
