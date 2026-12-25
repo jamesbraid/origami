@@ -38,6 +38,11 @@ pub trait Harness {
     /// A wiring for a launch called `name`, with ports nothing else uses.
     fn wiring(&self, name: &str) -> Wiring;
 
+    /// What the PROM finds in its settings the first time a machine starts.
+    fn first_boot(&self) -> Option<origami_machine::model::FirstBoot> {
+        None
+    }
+
     /// Launch `plan` so that the guest dies by itself soon after, having
     /// written an error.
     fn launch_crashing(&self, plan: LaunchPlan, wake: Wake) -> crate::Result<Arc<dyn Session>>;
@@ -169,6 +174,7 @@ fn fixture(h: &dyn Harness, name: &str, stores: bool) -> Fixture {
     }
     let pipes = graphics::select(&build, &Default::default());
     let mut machine = Machine::from_build(&build, None, None, pipes.unwrap(), BTreeMap::new());
+    machine.firstboot = h.first_boot();
     machine.engine = EngineChoice {
         id: h.engine().info().id,
         ..Default::default()
@@ -201,6 +207,7 @@ fn fixture(h: &dyn Harness, name: &str, stores: bool) -> Fixture {
         drive("disk", "disk", targets[0], &disk),
         drive("cd", "cdrom", targets[1], &cd),
     ];
+    origami_machine::write_machine(dir.path(), &machine.to_file()).unwrap();
     Fixture { dir, machine }
 }
 

@@ -2192,7 +2192,7 @@ pub fn launch(
     if ephemeral {
         run_record::copy_stores_for_ephemeral(dir, state_dir, &build.stores)?;
     }
-    let lock = run_record::lock_for_edit(state_dir, "starting it again")?;
+    let lock = run_record::lock_to_start(dir, state_dir, file)?;
     control::refuse_orphan(state_dir)?;
     if let Some(rtc_choice) = options.rtc.as_deref().or(file.machine.rtc.as_deref()) {
         let rtc = origami_machine::parse_rtc(rtc_choice)?;

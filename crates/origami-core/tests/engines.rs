@@ -329,6 +329,41 @@ fn disks_are_all_copied_before_a_move_or_none_is() {
 
 #[cfg(unix)]
 #[test]
+fn a_start_refuses_a_machine_that_changed_since_it_was_read() {
+    use origami_core::Change;
+    let wait = Some(std::time::Duration::from_secs(20));
+    let changes = [
+        Change::FoldDrive("system".into()),
+        Change::DetachDrive("system".into()),
+    ];
+    for change in changes {
+        let (f, _, _) = with_overlay();
+        let before = read_machine(&f.dir).unwrap();
+        let engine = Arc::new(FakeEngine::new());
+        let dir = f.dir.clone();
+        engine.set_launch_hook(Arc::new(move || {
+            // Nothing is left to change at the second start.
+            let _ = origami_core::apply_change(&FakeEngine::new(), &dir, &change);
+        }));
+        let config = facade::Config::new(f.root.path());
+        let core = facade::Core::new(config, vec![engine], None).unwrap();
+        let machine = core.open_machine(f.dir.to_str().unwrap()).unwrap();
+        let ended = machine.start().unwrap().wait(wait);
+        let facade::OperationState::Failed(error) = ended else {
+            panic!("{ended:?}");
+        };
+        assert!(
+            error.message.contains("changed while it was starting"),
+            "{error}"
+        );
+        assert!(read_machine(&f.dir).unwrap() != before);
+        let again = machine.start().unwrap().wait(wait);
+        assert_eq!(again, facade::OperationState::Succeeded);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_cancel_after_the_last_block_is_refused_or_leaves_the_disks() {
     let wait = Some(std::time::Duration::from_secs(20));
     let (mut accepted, mut late) = (0, 0);

@@ -82,7 +82,7 @@ pub(crate) fn launch(
         .arg("serve")
         .arg(dir)
         .args(["--display", if plan.display { "shm" } else { "none" }])
-        .args(["--started-by", "app", "--machine-file"])
+        .args(["--started-by", "app", "--planned", "--machine-file"])
         .arg(&machine_file);
     if plan.hold {
         command.arg("--hold");

@@ -481,6 +481,7 @@ fn refuse_qemu_clock(icount: bool, rtc: Option<&str>) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 fn serve_external_iris(
     dir: &Path,
+    read: &origami_machine::MachineFile,
     file: &origami_machine::MachineFile,
     bin: &Path,
     display: runtime::Display,
@@ -505,7 +506,7 @@ fn serve_external_iris(
     let is_ephemeral = eph.is_some();
     let state_dir = eph.as_ref().map_or(dir, |e| e.path.as_path());
     // Where the run record is: `stop` asks the runner only when this is held.
-    let lock = control::lock_for_edit(state_dir, "starting it again")?;
+    let lock = control::lock_to_start(dir, state_dir, read)?;
     let _signals = origami_qemu::interrupt::Interrupt::catch();
     let shares =
         if !file.share.is_empty() && matches!(file.network.mode.as_str(), "user" | "private") {
@@ -1192,6 +1193,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 if let Some(bin) = &iris_bin {
                     serve_external_iris(
                         dir,
+                        &loaded.file,
                         file,
                         bin,
                         display,
@@ -1218,6 +1220,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             no_audio: args.no_audio,
                             ephemeral: args.ephemeral,
                             ephemeral_dir: None,
+                            planned: false,
                             runner: Default::default(),
                         },
                     )?;
@@ -1272,6 +1275,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         no_audio: args.no_audio,
                         ephemeral: args.ephemeral,
                         ephemeral_dir: args.ephemeral_dir.clone(),
+                        planned: args.planned,
                         runner: args.runner_options(),
                     },
                 );
@@ -1321,6 +1325,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 if let Some(bin) = &iris_bin {
                     return serve_external_iris(
                         &dir,
+                        &loaded.file,
                         file,
                         bin,
                         display,
@@ -1347,6 +1352,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         no_audio: args.no_audio,
                         ephemeral: args.ephemeral,
                         ephemeral_dir: args.ephemeral_dir.clone(),
+                        planned: false,
                         runner: args.runner_options(),
                     },
                 );

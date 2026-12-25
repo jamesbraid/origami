@@ -15,10 +15,12 @@ use crate::{
     IdentityKind, InputEvent, LaunchPlan, MachineId, Report, Result, RunProblem, RunState, Session,
     Stop, Wake, Wiring,
 };
+use origami_machine::control::{self, lock_to_start};
 use origami_machine::dir::MachineDir;
+use origami_machine::files::Texts;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::{Build, Drive};
+use origami_machine::{read_machine, Build, Drive};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::fs;
@@ -439,6 +441,7 @@ impl Engine for FakeEngine {
                 "paused": w.paused,
                 "display": !matches!(w.display, DisplayRequest::None),
                 "removable": removable,
+                "machine": read_machine(dir.path()).ok().map(|file| Texts::of(&file)).transpose()?,
             }),
         ))
     }
@@ -468,6 +471,12 @@ impl Engine for FakeEngine {
             return Err(format!("a {} plan is not a fake plan", plan.engine()).into());
         }
         let payload = plan.payload();
+        let read: Option<Texts> = serde_json::from_value(payload["machine"].clone())?;
+        // A machine another process runs is joined, as the real engines do.
+        let joined = control::read(plan.dir()).is_ok() && control::is_locked(plan.dir())?;
+        if let Some(read) = read.filter(|_| !joined) {
+            lock_to_start(plan.dir(), plan.dir(), &read.parse()?)?;
+        }
         let heads = payload["heads"].as_u64().unwrap_or(1) as usize;
         let dim = |i: usize, or: u32| payload["size"][i].as_u64().map_or(or, |v| v as u32);
         let size = (dim(0, WIDTH), dim(1, HEIGHT));

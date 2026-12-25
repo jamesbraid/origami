@@ -14,7 +14,7 @@ use origami_engine::{
 };
 use origami_host::{DebugBackend, DebugError, Exit, Hosted};
 use origami_machine::control::{
-    copy_stores_for_ephemeral, lock_for_edit, reap_orphaned_ephemerals, EphemeralDir,
+    copy_stores_for_ephemeral, lock_for_edit, lock_to_start, reap_orphaned_ephemerals, EphemeralDir,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::files::Texts;
@@ -49,6 +49,7 @@ pub fn serve(
             no_audio: false,
             ephemeral: false,
             ephemeral_dir: None,
+            planned: false,
             runner: Default::default(),
         },
     )
@@ -68,6 +69,7 @@ pub fn serve_with_options(
         no_audio,
         ephemeral,
         ephemeral_dir,
+        planned,
         runner,
     } = options;
     let socket_root = runner.sockets.private_dir();
@@ -118,7 +120,11 @@ pub fn serve_with_options(
             std::fs::copy(prom, state_dir.join("state/iris-prom.bin"))?;
         }
     }
-    let lock = lock_for_edit(state_dir, "starting it again")?;
+    let lock = if machine_file.is_none() || planned {
+        lock_to_start(dir, state_dir, &file)?
+    } else {
+        lock_for_edit(state_dir, "starting it again")?
+    };
     // A foreground run has no starter to clear what an earlier stop left.
     if foreground {
         origami_qemu::runtime::clear_start_cancel(state_dir);
@@ -1139,19 +1145,35 @@ mod tests {
         origami_machine::write_machine(dir.path(), &machine.to_file()).unwrap();
         std::fs::write(dir.path().join("state/start-cancelled"), "").unwrap();
 
-        let options = crate::ServeOptions {
-            foreground: false,
-            hold: false,
-            display: false,
-            no_audio: true,
-            ephemeral: false,
-            ephemeral_dir: None,
-            runner: Default::default(),
+        let start = |file: Option<&Path>, planned| {
+            let options = crate::ServeOptions {
+                foreground: false,
+                hold: false,
+                display: false,
+                no_audio: true,
+                ephemeral: false,
+                ephemeral_dir: None,
+                planned,
+                runner: Default::default(),
+            };
+            let result = serve_with_options(dir.path(), file, "cli", options);
+            assert!(!dir.path().join("state/runner.pid").exists());
+            result.expect_err("the start fails").to_string()
         };
-        let error = serve_with_options(dir.path(), None, "cli", options)
-            .expect_err("a cancelled start fails");
-        assert!(error.to_string().contains("cancelled"), "{error}");
-        assert!(!dir.path().join("state/runner.pid").exists());
+        let error = start(None, false);
+        assert!(error.contains("cancelled"), "{error}");
+
+        // One planned from a machine.toml that has changed since stops earlier.
+        let planned = root.path().join("planned.toml");
+        let texts = Texts::of(&machine.to_file()).unwrap();
+        std::fs::write(&planned, toml::to_string(&texts).unwrap()).unwrap();
+        assert!(start(Some(&planned), true).contains("cancelled"));
+        let mut changed = machine.to_file();
+        changed.machine.rtc = Some("2026-01-01T00:00:00".into());
+        origami_machine::write_machine(dir.path(), &changed).unwrap();
+        let error = start(Some(&planned), true);
+        assert!(error.contains("changed while it was starting"), "{error}");
+        assert!(start(Some(&planned), false).contains("cancelled"));
     }
 
     #[test]

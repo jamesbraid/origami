@@ -186,6 +186,20 @@ pub fn lock_for_edit(dir: &Path, action: &str) -> Result<EditLock> {
     })
 }
 
+/// Take the lock in `state_dir` to start the machine in `dir`, which was read as
+/// `file` before. An edit since then would be missing from the run.
+pub fn lock_to_start(dir: &Path, state_dir: &Path, file: &crate::MachineFile) -> Result<EditLock> {
+    let lock = lock_for_edit(state_dir, "starting it again")?;
+    if crate::read_machine(dir)? != *file {
+        return Err(crate::error::Kinded::new(
+            crate::error::Kind::Busy,
+            "the machine changed while it was starting; start it again",
+        )
+        .into());
+    }
+    Ok(lock)
+}
+
 /// Take a machine lock if it is free, or return None when another holder owns it.
 pub fn try_lock_for_edit(dir: &Path) -> Result<Option<EditLock>> {
     fs::create_dir_all(dir.join("state"))?;

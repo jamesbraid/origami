@@ -1502,6 +1502,9 @@ pub struct ServeArgs {
     /// machine only
     #[arg(long, value_name = "FILE")]
     pub machine_file: Option<PathBuf>,
+    /// The machine file is what `machine.toml` said when the start was planned
+    #[arg(long, hide = true, requires = "machine_file")]
+    pub planned: bool,
     /// Keep the runner and its engine on the host's lifetime
     #[arg(long, hide = true)]
     pub tied_to_host: bool,

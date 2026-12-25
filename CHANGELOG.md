@@ -77,6 +77,8 @@ Fixed:
   needs one of yours, such as the Indigo.
 - `origami input move` and `click X Y` say so when the machine's pointer cannot be
   put at a position. They reported the move as sent.
+- A start is refused when the machine was changed while it was starting. It went on with
+  the old settings.
 - `origami console` always says when another client holds the console. It could
   miss that right after it connected.
 - A disk or CD goes on the next SCSI bus when the first is full, and a CD changed on

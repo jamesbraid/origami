@@ -39,6 +39,8 @@ pub struct ServeOptions {
     pub ephemeral: bool,
     /// The directory a background starter made for the disposable run.
     pub ephemeral_dir: Option<std::path::PathBuf>,
+    /// The machine file given is what `machine.toml` said when the start was planned.
+    pub planned: bool,
     pub runner: origami_engine::RunnerOptions,
 }
 

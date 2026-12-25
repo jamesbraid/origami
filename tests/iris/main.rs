@@ -81,9 +81,15 @@ impl Harness for IrisHarness {
             name: name.into(),
             paused: false,
             shares: None,
-            // The suite reads the PROM's serial console.
-            once: vec!["console=d".into()],
+            once: vec![],
         }
+    }
+
+    // The suite reads the PROM's serial console.
+    fn first_boot(&self) -> Option<origami_machine::model::FirstBoot> {
+        Some(origami_machine::model::FirstBoot {
+            nvram: [("console".into(), "d".into())].into(),
+        })
     }
 
     // A fault in iris ends its runner; a signal is the one we can cause.

@@ -67,8 +67,8 @@ pub(crate) struct IrisPlan {
     pub runner: PathBuf,
     #[serde(default)]
     pub options: RunnerOptions,
-    /// The machine as planned, in machine file form: the runner reads it,
-    /// so a launch does not depend on what `machine.toml` says.
+    /// What `machine.toml` said when the start was planned. The runner refuses
+    /// to start if it says something else by then.
     pub machine: Texts,
     pub name: String,
     pub hold: bool,
@@ -249,14 +249,7 @@ impl Engine for IrisEngine {
     }
 
     fn plan(&self, m: &Machine, dir: &MachineDir, w: &Wiring) -> Result<LaunchPlan> {
-        let mut file = m.to_file();
-        // `console=d` for this launch: a new machine's PROM talks on the serial line.
-        if w.once.iter().any(|o| o == "console=d") {
-            file.firstboot
-                .get_or_insert_with(Default::default)
-                .nvram
-                .insert("console".into(), "d".into());
-        }
+        let file = origami_machine::read_machine(dir.path())?;
         let plan = IrisPlan {
             runner: self.runner.clone(),
             options: self.options.clone(),
