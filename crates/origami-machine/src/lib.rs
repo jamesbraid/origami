@@ -17,6 +17,8 @@ pub mod files;
 pub mod graphics;
 pub mod install;
 pub mod instigator;
+#[cfg(windows)]
+pub mod job;
 pub mod listing;
 pub mod mac;
 pub mod migrate;

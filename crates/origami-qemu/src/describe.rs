@@ -450,6 +450,12 @@ pub(crate) fn ask_machineless<T>(
     // QEMU does not notice an Origami killed before it read its options, so tie it where we can.
     let mut child = ManagedChild::spawn(command, io, cfg!(target_os = "linux"))
         .map_err(|error| format!("cannot start {}: {error}", qemu.display()))?;
+    // Held until QEMU is gone. Without a job QEMU still answers.
+    #[cfg(windows)]
+    let _job = match &child {
+        ManagedChild::Ordinary(child) => origami_machine::job::Job::of(child).ok(),
+        ManagedChild::Remote(_) => None,
+    };
     let (Some(stdin), Some(stdout)) = child.take_pipes() else {
         return Err("QEMU's standard streams are not piped".into());
     };

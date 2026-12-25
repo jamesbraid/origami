@@ -43,6 +43,8 @@
 //!   built-in ones (`login`, `install-6.5.30-minimal`) or a file;
 //! - `lifetime=S`: exit after S seconds regardless (default 120), so a
 //!   test that fails cannot leave a machine behind;
+//! - `asked=PATH`: a QEMU asked what it can build never answers. It writes its
+//!   arguments to PATH and adds a dot for as long as it runs;
 //! - `drop-setting=NAME`: the machine list has no setting NAME, as a QEMU
 //!   that retired it;
 //! - `check-fails`: `instigator check` rejects its input;
@@ -367,7 +369,12 @@ fn qemu(args: &[String]) -> Result<(), String> {
         return audio_drivers(&switches);
     }
     match parsed.qmp.as_deref() {
-        Some("stdio") => return describe(&switches),
+        Some("stdio") => {
+            if let Some(path) = switches.text("asked") {
+                return keep_writing(Path::new(path), &args.join(" "));
+            }
+            return describe(&switches);
+        }
         Some(value) if value.starts_with("tcp:") || value.starts_with("unix:") => {}
         _ => return foreground(&switches),
     }
@@ -477,6 +484,16 @@ fn audio_drivers(switches: &Switches) -> Result<(), String> {
     println!("Available audio drivers:");
     for driver in list.split('+').filter(|driver| !driver.is_empty()) {
         println!("{driver}");
+    }
+    Ok(())
+}
+
+fn keep_writing(path: &Path, first: &str) -> Result<(), String> {
+    let mut file = fs::File::create(path).map_err(|error| error.to_string())?;
+    let _ = writeln!(file, "{first}");
+    for _ in 0..1200 {
+        let _ = file.write_all(b".");
+        thread::sleep(Duration::from_millis(50));
     }
     Ok(())
 }

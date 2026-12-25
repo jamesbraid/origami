@@ -787,31 +787,30 @@ fn an_iris_machine_is_not_created_without_iris() {
     }
 }
 
-/// The script does not act on QEMU's option, which is all there is on macOS.
-#[cfg(target_os = "linux")]
+/// The stand-in does not act on QEMU's option, which is all there is on macOS.
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_qemu_asked_what_it_builds_goes_with_a_killed_origami() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    let (qemu, pid) = (
-        support::fake_runtime(root).join("qemu-system-mips64"),
-        root.join("pid"),
-    );
-    std::fs::remove_file(&qemu).unwrap();
-    let body = format!("echo $$ $* > {}\nexec sleep 60\n", pid.display());
-    support::script(&qemu, &body);
-    let mut origami = support::origami(root).arg("presets").spawn().unwrap();
-    let asked = || std::fs::read_to_string(&pid).unwrap_or_default();
+    let path = root.join("asked");
+    let written = || std::fs::read_to_string(&path).unwrap_or_default();
+    let mut origami = support::origami(root)
+        .env("ORIGAMI_FAKE", format!("asked={}", path.display()))
+        .arg("presets")
+        .spawn()
+        .unwrap();
     support::wait_until("QEMU to start", Duration::from_secs(30), || {
-        asked().ends_with('\n')
+        written().ends_with('.')
     });
-    let asked = asked();
-    assert!(asked.contains("-run-with exit-with-parent=on"), "{asked}");
+    let option = written().contains("-run-with exit-with-parent=on");
+    assert_eq!(option, cfg!(unix), "{}", written());
     origami.kill().unwrap();
     origami.wait().unwrap();
-    let left = format!("/proc/{}/cmdline", asked.split(' ').next().unwrap());
     support::wait_until("QEMU to go", Duration::from_secs(10), || {
-        std::fs::read(&left).is_ok_and(|line| line.is_empty()) || !Path::new(&left).exists()
+        let before = written();
+        std::thread::sleep(Duration::from_secs(1));
+        written() == before
     });
 }
 

@@ -14,15 +14,8 @@ pub(crate) struct OwnedChild {
     pub(crate) child: Child,
     done: bool,
     #[cfg(windows)]
-    job: Job,
+    job: origami_machine::job::Job,
 }
-
-#[cfg(windows)]
-struct Job(windows_sys::Win32::Foundation::HANDLE);
-
-// SAFETY: a job handle is a process-wide kernel handle, usable from any thread.
-#[cfg(windows)]
-unsafe impl Send for Job {}
 
 impl OwnedChild {
     pub(crate) fn spawn(command: &mut Command) -> io::Result<OwnedChild> {
@@ -35,7 +28,7 @@ impl OwnedChild {
         #[allow(unused_mut)]
         let mut child = command.spawn()?;
         #[cfg(windows)]
-        let job = match windows_job(&child) {
+        let job = match origami_machine::job::Job::of(&child) {
             Ok(job) => job,
             Err(error) => {
                 let _ = child.kill();
@@ -68,10 +61,7 @@ impl OwnedChild {
             libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
         }
         #[cfg(windows)]
-        // SAFETY: the job handle is open until drop.
-        unsafe {
-            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job.0, 1);
-        }
+        self.job.terminate();
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.done = true;
@@ -81,43 +71,6 @@ impl OwnedChild {
 impl Drop for OwnedChild {
     fn drop(&mut self) {
         self.kill();
-        #[cfg(windows)]
-        // SAFETY: closes the handle opened in `windows_job`, once.
-        unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(self.job.0);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn windows_job(child: &Child) -> io::Result<Job> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-    // SAFETY: plain Win32 calls on a handle made here and the child's own.
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let set = SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            std::ptr::addr_of!(info).cast(),
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle().cast()) == 0 {
-            let error = io::Error::last_os_error();
-            CloseHandle(job);
-            return Err(error);
-        }
-        Ok(Job(job))
     }
 }
 
