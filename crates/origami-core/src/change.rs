@@ -705,14 +705,18 @@ impl Staged<'_> {
         self.addressed = self.engine.with_station_address(self.dir, &build, mac)?;
         self.report
             .result(format!("MAC: {}", mac.to_ascii_lowercase()));
-        if origami_machine::emu_id::host_id_follows_mac(&build) {
+        self.advise_of_host_id(&build);
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn advise_of_host_id(&mut self, build: &Build) {
+        if origami_machine::emu_id::host_id_follows_mac(build) {
             self.report.push(
                 crate::Kind::Advice,
                 "The guest's host id comes from this address, so licences tied to the old one stop working.",
             );
         }
-        self.dirty = true;
-        Ok(())
     }
 
     fn set_network(&mut self, change: &NetworkChange) -> Result<()> {
@@ -756,6 +760,9 @@ impl Staged<'_> {
         if let Some(mac) = assigned.as_ref().or(change.mac.as_ref()) {
             let build = machines.build(&self.file.machine)?;
             self.addressed = self.engine.with_station_address(self.dir, &build, mac)?;
+            if change.mac.is_some() {
+                self.advise_of_host_id(&build);
+            }
         }
         if let Some(mac) = assigned {
             self.report.result(format!("assigned MAC {mac}"));

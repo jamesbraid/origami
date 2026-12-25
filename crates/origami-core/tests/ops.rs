@@ -507,6 +507,9 @@ fn a_new_address_is_in_the_nvram_once_every_change_is_made() {
     ];
     apply_changes(&engine, &dir, &refused).unwrap_err();
     assert!(nvram() == blank);
+    // The file is replaced whole, so a second name for the old one keeps the old bytes.
+    let old = root.path().join("old-nvram");
+    fs::hard_link(dir.join("state/nvram0.raw"), &old).unwrap();
 
     let network = origami_core::NetworkChange {
         mode: origami_core::NetworkMode::User,
@@ -516,8 +519,11 @@ fn a_new_address_is_in_the_nvram_once_every_change_is_made() {
         subnet: None,
         mac: Some("08:00:69:01:02:04".into()),
     };
-    apply_change(&engine, &dir, &Change::SetNetwork(network)).unwrap();
+    let report = apply_change(&engine, &dir, &Change::SetNetwork(network)).unwrap();
     assert_eq!(nvram(), b"08:00:69:01:02:04");
+    assert!(fs::read(old).unwrap() == blank);
+    let licences = |line: &origami_core::Line| line.text.contains("licences tied to the old one");
+    assert!(report.lines.iter().any(licences));
 }
 
 #[test]
