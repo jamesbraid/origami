@@ -1692,6 +1692,9 @@
 "machine IDs 1 to {LAST_MINTED} are all in use beside this machine"
 "this machine's emu-id {emu_id} is also the emu-id of the machine in {}"
 
+== origami-machine/src/error.rs
+"origami: "
+
 == origami-machine/src/files.rs
 "BTreeMap::is_empty"
 "Option::is_none"

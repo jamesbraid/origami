@@ -16,6 +16,10 @@ pub enum Kind {
     Graphics,
 }
 
+/// How a runner exits when it refuses a busy machine, so that its starter can
+/// show the reason alone. Any other failure needs the log around it.
+pub const BUSY_EXIT: u8 = 75;
+
 /// An error with its kind. Boxed into [`crate::Error`], where `downcast_ref` finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kinded {
@@ -34,6 +38,14 @@ impl Kinded {
     /// The kind of `error` if the library set one.
     pub fn kind_of(error: &(dyn std::error::Error + 'static)) -> Option<Kind> {
         error.downcast_ref::<Self>().map(|k| k.kind)
+    }
+
+    /// What a runner that ended with `status` refused, if it was busy. `output`
+    /// is the end of its log.
+    pub fn refusal(status: &std::process::ExitStatus, output: &str) -> Option<Self> {
+        let said = output.rsplit("origami: ").next()?.trim();
+        let busy = status.code() == Some(BUSY_EXIT.into()) && !said.is_empty();
+        busy.then(|| Self::new(Kind::Busy, said))
     }
 }
 

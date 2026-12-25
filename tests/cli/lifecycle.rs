@@ -196,6 +196,20 @@ fn a_qemu_that_outlives_its_runner_is_waited_for_while_it_folds() {
     assert!(first.wait_with_output().unwrap().status.success());
 }
 
+/// Its starter tells a refusal by the status and shows the reason alone.
+#[test]
+fn a_runner_refuses_a_machine_in_use_with_a_status_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let _held = origami_machine::control::lock_for_edit(&machine, "testing").unwrap();
+    let serve = ["serve", machine.to_str().unwrap(), "--display", "none"];
+    let output = support::origami(root).args(serve).output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(75), "{error}");
+    assert!(error.contains("origami: stop the machine"), "{error}");
+}
+
 #[test]
 fn qemu_that_exits_before_it_is_ready_is_reported_with_its_message() {
     let root = tempfile::tempdir().unwrap();

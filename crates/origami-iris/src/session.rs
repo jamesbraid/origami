@@ -103,9 +103,14 @@ pub(crate) fn launch(
         exit: Mutex::new(None),
         exited: Condvar::new(),
     });
-    let ended = |inner: &Inner| -> Option<String> {
+    let ended = |inner: &Inner| -> Option<origami_machine::Error> {
         let status = inner.child.lock().unwrap().try_wait().ok().flatten()?;
-        Some(exit_text(&status, &log_path, log_start))
+        let said = last_line(&log_path, log_start).unwrap_or_default();
+        if let Some(refused) = origami_machine::error::Kinded::refusal(&status, &said) {
+            return Some(refused.into());
+        }
+        let why = exit_text(&status, &log_path, log_start);
+        Some(format!("the iris runner failed to start: {why}").into())
     };
     // No deadline: the first start with an overlay reads the whole image.
     let (record, client) = loop {
@@ -122,8 +127,8 @@ pub(crate) fn launch(
                 }
             }
         }
-        if let Some(why) = ended(&inner) {
-            return Err(format!("the iris runner failed to start: {why}").into());
+        if let Some(error) = ended(&inner) {
+            return Err(error);
         }
         if cancelled() {
             let _ = inner.child.lock().unwrap().kill();
@@ -628,24 +633,22 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    /// The runner has not answered yet, so the launch waits on it, and a
-    /// cancel kills it and ends the launch.
-    #[test]
-    fn cancelling_a_launch_kills_a_runner_that_has_not_answered() {
-        let dir = tempfile::tempdir().unwrap();
-        let runner = dir.path().join("runner");
+    /// A runner that runs `body`, and the plan to launch it.
+    fn runner(dir: &Path, body: &str) -> (std::path::PathBuf, IrisPlan) {
+        let runner = dir.join("runner");
         // Written by a child, so no descriptor open for writing is inherited by a fork.
         let written = Command::new("sh")
             .args([
                 "-c",
-                "printf '#!/bin/sh\\nsleep 60\\n' > \"$1\" && chmod 755 \"$1\"",
+                "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
                 "sh",
             ])
             .arg(&runner)
+            .arg(body)
             .status()
             .unwrap();
         assert!(written.success());
-        let machine = dir.path().join("machine");
+        let machine = dir.join("machine");
         fs::create_dir_all(machine.join("state")).unwrap();
         let plan = IrisPlan {
             runner,
@@ -659,6 +662,40 @@ mod tests {
             removable: vec![],
             display: false,
         };
+        (machine, plan)
+    }
+
+    /// The reason stands alone, and an app can tell that trying again helps.
+    #[test]
+    fn a_runner_that_refuses_a_busy_machine_is_quoted_and_nothing_else() {
+        use origami_machine::error::{Kind, Kinded};
+        let start = |status: u8| {
+            let dir = tempfile::tempdir().unwrap();
+            let body = format!("echo 'origami: start it again' >&2; exit {status}");
+            let (machine, plan) = runner(dir.path(), &body);
+            launch(
+                MachineId(1),
+                &machine,
+                &plan,
+                Arc::new(|_| ()),
+                None,
+                &|| false,
+            )
+            .err()
+            .expect("the runner ended")
+        };
+        let busy = start(origami_machine::error::BUSY_EXIT);
+        assert_eq!(busy.to_string(), "start it again");
+        assert_eq!(Kinded::kind_of(busy.as_ref()), Some(Kind::Busy));
+        assert!(start(1).to_string().starts_with("the iris runner failed"));
+    }
+
+    /// The runner has not answered yet, so the launch waits on it, and a
+    /// cancel kills it and ends the launch.
+    #[test]
+    fn cancelling_a_launch_kills_a_runner_that_has_not_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (machine, plan) = runner(dir.path(), "sleep 60");
         let cancel = AtomicBool::new(false);
         let started = Instant::now();
         let result = std::thread::scope(|scope| {

@@ -1835,6 +1835,9 @@ fn start_background_inner(
         }
         ready::Wait::Exited(status) => {
             let tail = log_tail(log_reader, log_start);
+            if let Some(refused) = origami_machine::error::Kinded::refusal(&status, &tail) {
+                return Err(refused.into());
+            }
             let mut error = format!("machine failed to start ({status}):\n{tail}");
             if let Some(mac) = held_station_address(&tail) {
                 error.push_str(&format!(
@@ -4065,6 +4068,30 @@ mod tests {
         file.machine.rtc = Some("2026-01-01T00:00:00".into());
         let error = start(&file);
         assert!(error.contains("changed while it was starting"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_that_refuses_a_busy_machine_is_quoted_and_nothing_else() {
+        use origami_machine::error::{Kind, Kinded, BUSY_EXIT};
+        let start = |status: u8| {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("runner");
+            let said = "echo a warning; echo 'origami: start it again'";
+            crate::test_support::script(&exe, &format!("({said}) >&2\nexit {status}"));
+            let machine = dir.path().join("m");
+            fs::create_dir(&machine).unwrap();
+            let rt = Runtime::with_paths(dir.path(), dir.path(), None);
+            let options = RunnerOptions::default();
+            start_background_configured(&exe, &machine, Display::None, &[], &rt, &options, &|| {
+                false
+            })
+            .unwrap_err()
+        };
+        let busy = start(BUSY_EXIT);
+        assert_eq!(busy.to_string(), "start it again");
+        assert_eq!(Kinded::kind_of(busy.as_ref()), Some(Kind::Busy));
+        assert!(start(1).to_string().contains("a warning"));
     }
 
     #[cfg(unix)]

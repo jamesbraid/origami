@@ -16,6 +16,7 @@ use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Stat
 use origami_engine::Engine;
 use origami_host::client::WaitFailure;
 use origami_iris::{IrisEngine, ServeOptions};
+use origami_machine::error::{Kind, Kinded, BUSY_EXIT};
 use origami_machine::{control, graphics, install, shares, Result};
 use origami_qemu::{runtime, verify_android_launch_contract, AndroidLaunchContract, QemuEngine};
 use serde_json::{json, Value};
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
     let cli = cli::Cli::parse();
     let json_out = cli.json;
     let machine_arg = cli.machine.as_deref();
+    let runner = matches!(cli.command, Some(Action::Serve(_)));
     let result = if cli.version {
         let rt = runtime::Runtime::locate();
         rt.map(|rt| version_report(&rt, json_out))
@@ -63,7 +65,10 @@ fn main() -> ExitCode {
             } else {
                 eprintln!("origami: {text}");
             }
-            ExitCode::from(status)
+            match Kinded::kind_of(error.as_ref()) {
+                Some(Kind::Busy) if runner => ExitCode::from(BUSY_EXIT),
+                _ => ExitCode::from(status),
+            }
         }
     }
 }
