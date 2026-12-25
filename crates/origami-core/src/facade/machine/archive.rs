@@ -131,7 +131,7 @@ pub(in crate::facade) fn copy_machine_files(
             copy_dir(
                 &from,
                 &to,
-                text == "state",
+                text,
                 (text == "drives").then_some(source),
                 0,
                 control,
@@ -213,7 +213,7 @@ fn export_destination(source: &Path, destination: &Path) -> CoreResult<PathBuf> 
 fn copy_dir(
     source: &Path,
     destination: &Path,
-    state_root: bool,
+    folder: &str,
     machine_root: Option<&Path>,
     depth: u8,
     control: &OpControl,
@@ -245,13 +245,13 @@ fn copy_dir(
         }
         let entry = entry?;
         let name = entry.file_name();
-        if state_root && name == ".origami-disk-repair" {
+        if folder == "state" && name == ".origami-disk-repair" {
             return Err(CoreError::new(
                 ErrorKind::Busy,
                 "Finish the disk repair before transferring this machine.",
             ));
         }
-        if state_root
+        if folder == "state"
             && name
                 .to_str()
                 .is_some_and(|name| TRANSIENT_STATE.contains(&name))
@@ -272,12 +272,15 @@ fn copy_dir(
             }
         }
         let file_type = entry.file_type()?;
+        let folder = Path::new(folder).join(&name);
+        let folder = folder.to_str().unwrap_or_default();
         let to = destination.join(name);
         if file_type.is_dir() {
-            copy_dir(&from, &to, false, None, depth + 1, control, budget)?;
+            copy_dir(&from, &to, folder, None, depth + 1, control, budget)?;
         } else if file_type.is_file() {
             copy_file(&from, &to, control, budget)?;
-        } else {
+        } else if !(file_type.is_symlink() && folder.starts_with("state/disks/disk-")) {
+            // iris is given a disk through such a link, made again at each start.
             return Err(unsupported_entry(&from));
         }
     }
@@ -573,9 +576,19 @@ mod tests {
         assert!(
             matches!(export.wait(None), OperationState::Failed(error) if error.kind == ErrorKind::Invalid)
         );
-        assert!(fs::symlink_metadata(linked).unwrap().is_symlink());
+        assert!(fs::symlink_metadata(&linked).unwrap().is_symlink());
         assert!(!failed.exists());
         assert_eq!(fs::read_dir(staged).unwrap().count(), 1);
+
+        // Except the link an iris of the user's own was given its disk through.
+        fs::remove_file(linked).unwrap();
+        fs::create_dir(machine_root.join("state/disks")).unwrap();
+        let link = "state/disks/disk-1.raw";
+        symlink(root.path().join("prom.bin"), machine_root.join(link)).unwrap();
+        let export = machine.export_snapshot(&failed).unwrap();
+        assert_eq!(export.wait(None), OperationState::Succeeded);
+        assert!(failed.join("state/disks").exists());
+        assert!(failed.join(link).symlink_metadata().is_err());
     }
 
     #[test]
