@@ -305,7 +305,7 @@ impl MachineInner {
             .as_ref()
             .map_or_else(Vec::new, |frames| frames.heads());
         let picture_active = heads.iter().any(|head| head.active);
-        let has_screen = !self.model.lock().unwrap().graphics.is_empty() || !heads.is_empty();
+        let has_screen = self.model.lock().unwrap().has_display() || !heads.is_empty();
         let boot_screen = has_screen && {
             let stage = self.stage.lock().unwrap();
             match stage.boot_screen {
@@ -349,10 +349,10 @@ impl MachineInner {
         }
     }
 
-    /// The machine file has a graphics pipe, or the engine shows a head.
+    /// The machine has graphics, or the engine shows a head.
     fn has_screen(&self) -> bool {
-        let piped = !self.model.lock().unwrap().graphics.is_empty();
-        piped
+        let fitted = self.model.lock().unwrap().has_display();
+        fitted
             || self
                 .run
                 .lock()

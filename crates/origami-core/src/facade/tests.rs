@@ -4,7 +4,7 @@ use crate::{Change, NetworkMode};
 use origami_engine::fake::{FakeEngine, FakeSession};
 use origami_engine::{Engine, StartMute};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -3915,6 +3915,44 @@ fn a_stage_starts_on_the_console_and_shows_the_screen_after_a_lasting_picture() 
     assert_eq!(stage.surface, Surface::Screen);
     assert_eq!(stage.toggle, "Show Console");
     assert!(!stage.screen_ready);
+}
+
+#[test]
+fn a_built_in_display_is_waited_for_before_it_has_a_head() {
+    /// A display that connects once it is true.
+    struct Late(AtomicBool);
+    impl origami_engine::FrameSource for Late {
+        fn heads(&self) -> Vec<origami_engine::HeadInfo> {
+            let head = origami_engine::HeadInfo {
+                width: 64,
+                height: 48,
+                seq: 1,
+                active: true,
+            };
+            let connected = self.0.load(Ordering::Acquire);
+            connected.then_some(head).into_iter().collect()
+        }
+
+        fn take_frame(&self, _: usize, _: &mut Vec<u8>) -> Option<origami_engine::Frame> {
+            None
+        }
+    }
+
+    let (_f, machine, _session) = console_first();
+    let display = Arc::new(Late(AtomicBool::new(false)));
+    {
+        let mut model = machine.inner.model.lock().unwrap();
+        model.graphics.clear();
+        model.product = "o2".into();
+    }
+    machine.inner.run.lock().unwrap().frames = Some(display.clone());
+    machine.inner.asked_resets.fetch_add(1, Ordering::AcqRel);
+    let stage = machine.stage(Platform::Linux);
+    assert_eq!((stage.surface, stage.has_screen), (Surface::Console, true));
+    display.0.store(true, Ordering::Release);
+    machine.stage(Platform::Linux);
+    settle();
+    assert_eq!(machine.stage(Platform::Linux).surface, Surface::Screen);
 }
 
 #[test]
