@@ -35,15 +35,7 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    outputs:
-      shards: ${{ steps.shards.outputs.shards }}
-      total: ${{ steps.shards.outputs.total }}
     steps:
-      - id: shards
-        run: |
-          set -- 0 1 2
-          echo "shards=[$(printf '%s, ' "$@" | sed 's/, $//')]" >> "$GITHUB_OUTPUT"
-          echo "total=$#" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -86,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+        shard: [0, 1, 2] # SHARD below repeats the count
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     container:
       image: docker.io/library/node:22-trixie
@@ -102,7 +94,7 @@ jobs:
       - name: Run the scenarios
         env:
           PREBUILT: 1
-          SHARD: ${{ matrix.shard }}/${{ needs.build.outputs.total }}
+          SHARD: ${{ matrix.shard }}/3
         run: sh crates/origami-gtk/ci/native.sh "$RUNNER_TEMP/gtk"
       - name: Keep the screenshots and results
         if: always()
