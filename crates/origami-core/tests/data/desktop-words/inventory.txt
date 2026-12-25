@@ -531,6 +531,7 @@
 
 == origami-core/src/facade/install.rs
 "        2r"
+" --x"
 " The machine has {others} more disk: choose only this one."
 " or "
 "1 disc"
@@ -546,6 +547,7 @@
 "Choose XFS"
 "Choose the block size"
 "Choose the disk"
+"Choose the server"
 "Confirm it"
 "Continue?"
 "EFS or an XFS"
@@ -633,6 +635,7 @@
 "network address"
 "network address of"
 "or <enter> to start:"
+"press <enter>:"
 "the check"
 "the guest is not at Inst>. Get it there in the Console first"
 "the install"

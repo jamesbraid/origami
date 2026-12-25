@@ -957,7 +957,7 @@ impl Core {
             "If a conflict or a failed command stops it, the line above never appears. Read the console and fix it at Inst>."
         };
         if release == "5.3" {
-            // Its default label also cuts a /usr partition, which the miniroot does not mount.
+            // One partition: the default label cuts a /usr too, a second file system to make.
             prepare[4] = guide_step(
                 "Label the disk",
                 Some("fx> "),
@@ -1080,6 +1080,29 @@ impl Core {
                     Some("Installations and removals were successful."),
                 ),
             ];
+        }
+        if fx_name == "fx.IP12" {
+            // This PROM asks for a tape, where the others have a menu of places.
+            prepare[2].typed[0].text.push_str(" --x");
+            prepare[2].confirm = Some("device-name".into());
+            prepare[3].watch = Some("device-name".into());
+            prepare[3].typed.remove(0);
+            let ask = "press <enter>:";
+            installer[0].confirm = Some(ask.into());
+            let from = format!("{host}:{dist}");
+            let choose = guide_step(
+                "Choose the server",
+                Some(ask),
+                &[(Some(ask), "n"), (None, &from)],
+                None,
+                None,
+                Some("Make new file system"),
+            );
+            installer.splice(1..5, [choose]);
+            // Its prompts were read on the screen, so nothing is typed on a serial line.
+            for step in prepare.iter_mut().chain(&mut installer) {
+                step.send = None;
+            }
         }
         let steps: Vec<GuideStep> = [&prepare, &installer, &packages, &restart, &finish]
             .into_iter()

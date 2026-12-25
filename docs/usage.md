@@ -546,14 +546,17 @@ window manager gives keyboard focus to the window under the pointer.
 
 ### IRIX 5.3 and 6.2
 
-On an Indy, Indigo2 or an Indigo with an R4000 the steps differ from the ones above.
-Nobody has checked them on an Indigo with an R3000, whose formatter is `fx.IP12`:
+On an Indy, Indigo or Indigo2 the steps differ from the ones above:
 
 - The formatter is `boot -f bootp():/5.3/stand/fx.ARCS` (`/6.2/` for 6.2), and
   Remote Directory is menu entry `2`.
-- IRIX 5.3's default label cuts a separate `/usr` partition that its miniroot
-  does not mount. At `fx>` type `/r/ro`, answer `y`, then `/l/sy`, then `/exi`.
-  IRIX 6.2's default label is right: `/l/sy`, `/exi`.
+- On an Indigo with an R3000 the formatter is
+  `boot -f bootp():/5.3/stand/fx.IP12 --x`, which does not ask for extended mode, and
+  menu entry `2` asks for a CD. Type `n` for a remote tape, then
+  `10.98.0.2:/5.3/dist`.
+- For IRIX 5.3, type `/r/ro` at `fx>`, answer `y`, then `/l/sy`, then `/exi`. That
+  makes one partition. The default label cuts a separate `/usr`, and the miniroot then
+  asks about two file systems. For IRIX 6.2, type `/l/sy`, then `/exi`.
 - At the miniroot's file system question answer `yes` and `y`. IRIX 6.2 then
   asks `efs/xfs` (answer `xfs`) and the block size (`4096`), and asks for the
   hostname and address. It pages a startup-script notice: press the space bar
@@ -563,6 +566,9 @@ Nobody has checked them on an Indigo with an R3000, whose formatter is `fx.IP12`
   asks the startup-script question again. Wait for `Installations and removals
   were successful.`, then `quit` and `y`. `install apply` types all of this.
 - The first boot reaches a serial or graphics login as `root`, with no password.
+
+These steps have installed both releases on an Indy. On an Indigo, IRIX 5.3 over the
+network has been followed as far as the list of packages, and IRIX 6.2 not at all.
 
 ### 7. After installation
 

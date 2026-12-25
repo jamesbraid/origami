@@ -2716,6 +2716,67 @@ fn an_older_release_guide_types_inst_commands_and_labels_5_3_as_one_partition() 
     assert_eq!(all.len(), guide.steps.len());
 }
 
+/// The Indigo's R3000 board has another PROM, which names the server as a tape.
+#[test]
+fn the_guide_of_an_r3000_indigo_follows_its_own_prom() {
+    let root = tempfile::tempdir().unwrap();
+    let r3000 = "r3000a-33-0m";
+    let engine = FakeEngine::second("indigos", |machines| {
+        for machine in machines.machines.iter_mut().filter(|m| m.name == "indy") {
+            machine.name = "indigo".into();
+            machine.processors[0].id = r3000.into();
+        }
+        for build in machines.builds.iter_mut().filter(|b| b.product == "indy") {
+            build.product = "indigo".into();
+            build.id.product = "indigo".into();
+            build.processor.id = r3000.into();
+        }
+    });
+    let core = Core::new(Config::new(root.path()), vec![Arc::new(engine)], None).unwrap();
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0; 16]).unwrap();
+    let request = CreateRequest {
+        name: "r3000".into(),
+        offering: "indigo.1".into(),
+        boot_prom: Some(prom),
+        ..Default::default()
+    };
+    let created = core.create_machine(request).unwrap();
+    assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
+    let key = created.result_machine().unwrap();
+    let machine = core.open_machine(&key).unwrap();
+    machine
+        .apply_change(&Change::CreateDisk { size_mib: 64 })
+        .unwrap();
+    core.install_prepare(&key, &setup("5.3", "standard", &[]))
+        .unwrap();
+    let guide = core.install_guide(&key).unwrap();
+    let typed = |steps: &[GuideStep]| -> Vec<String> {
+        let typed = steps.iter().flat_map(|step| &step.typed);
+        typed.map(|typed| typed.text.clone()).collect()
+    };
+    assert_eq!(
+        typed(&guide.prepare),
+        [
+            "5",
+            "boot -f bootp():/5.3/stand/fx.IP12 --x",
+            "Return",
+            "0",
+            "1",
+            "/r/ro",
+            "y",
+            "/l/sy",
+            "/exi"
+        ]
+    );
+    assert_eq!(
+        typed(&guide.installer),
+        ["2", "n", "10.98.0.2:/5.3/dist", "yes", "y"]
+    );
+    let mut before = guide.prepare.iter().chain(&guide.installer);
+    assert!(before.all(|step| step.send.is_none() && step.confirm.is_some()));
+}
+
 #[test]
 fn a_running_machine_is_not_prepared_for_an_install() {
     let f = fixture();
