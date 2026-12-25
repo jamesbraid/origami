@@ -351,7 +351,8 @@ fn remove_if_there(path: &Path) -> Result<()> {
 }
 
 /// Take the lock an iris takes on `file` before it writes there: `FILE.lock`,
-/// which stays, as another may hold it by then. None where iris cannot lock either.
+/// which stays, as another may hold it by then. None where there is no such file and
+/// none can be made.
 fn lock_iris_out(file: &Path) -> Result<Option<File>> {
     let mut path = file.as_os_str().to_owned();
     path.push(".lock");
@@ -368,10 +369,11 @@ fn lock_iris_out(file: &Path) -> Result<Option<File>> {
     // One that another user made can still be locked.
     let lock = match open(true).or_else(|_| open(false)) {
         Ok(lock) => lock,
-        Err(e) if matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::NotFound) => {
-            return Ok(None)
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            let (file, lock) = (file.display(), Path::new(&path).display());
+            return Err(format!("cannot tell whether an iris uses {file}: {lock}: {e}").into());
         }
-        Err(e) => return Err(format!("{}: {e}", Path::new(&path).display()).into()),
     };
     match lock.try_lock() {
         Ok(()) => Ok(Some(lock)),
@@ -520,6 +522,17 @@ mod tests {
                 fs::remove_file(&lock).unwrap();
                 std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
                 assert!(take(at).is_err() && !elsewhere.exists());
+
+                // Root reads any file.
+                use std::os::unix::fs::PermissionsExt;
+                fs::remove_file(&lock).unwrap();
+                File::create(&lock).unwrap();
+                // SAFETY: geteuid has no preconditions.
+                let root = unsafe { libc::geteuid() } == 0;
+                for mode in [0o000, 0o200] {
+                    fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+                    assert!(root || take(at).is_err(), "{mode:o}");
+                }
             }
         }
         // QEMU's folder has no use for one.

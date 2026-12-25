@@ -1449,6 +1449,7 @@
 "an unused name"
 "cannot read {} on this system"
 "cannot read {}: {e}"
+"cannot tell whether an iris uses {file}: {lock}: {e}"
 "changed while it was read; stop whatever else uses it"
 "{at} holds writes to {image}, not to {base}"
 "{} holds no writes that can be read"
@@ -1459,7 +1460,6 @@
 "{} is not over {}"
 "{} is unfinished; start and stop the machine once"
 "{} {message}"
-"{}: {e}"
 
 == origami-core/src/hinv.rs
 " Processor"
