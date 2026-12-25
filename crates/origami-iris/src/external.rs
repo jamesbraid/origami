@@ -1461,4 +1461,27 @@ mod tests {
         );
         assert_eq!(parse_monitor_port("other line"), None);
     }
+
+    #[cfg(all(unix, feature = "runner"))]
+    #[test]
+    fn origami_finds_what_iris_writes_to_an_overlay() {
+        use origami_engine::Engine;
+        let root = tempfile::tempdir().unwrap();
+        let image = root.path().join("disk.raw");
+        fs::write(&image, [0; 1024]).unwrap();
+        let mut file = machine("origin200", &[2], "r10000-180mhz-1mb");
+        file.drive.push(drive(0, 1, &image));
+        file.drive[0].overlay = true;
+        let text = render(&file, root.path(), root.path(), false);
+        let config: toml::Table = text.parse().unwrap();
+        let path = config["scsi"]["1"]["path"].as_str().unwrap();
+        let engine = crate::IrisEngine::new("origami");
+        let writes = || engine.guest_writes(&MachineDir::new(root.path()), &file.drive[0]);
+        assert_eq!(writes(), Vec::<PathBuf>::new());
+        let overlay = format!("{path}.overlay");
+        let mut disk = iris::cow_disk::CowDisk::new(path, &overlay).unwrap();
+        disk.write_sectors(1, &[7; 512]).unwrap();
+        disk.flush().unwrap();
+        assert_eq!(writes(), [PathBuf::from(overlay)]);
+    }
 }

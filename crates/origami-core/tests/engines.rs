@@ -448,6 +448,50 @@ fn a_fold_cut_short_is_finished_or_made_again() {
 
 #[cfg(unix)]
 #[test]
+fn what_an_iris_of_the_users_own_wrote_is_folded_too() {
+    let f = fixture(|_| ());
+    let image = f.root.path().join("disk.raw");
+    fs::write(&image, [b'B'; 3 * 512]).unwrap();
+    f.edit(|file| {
+        let mut drive = f.disk(image.to_str().unwrap());
+        drive.overlay = true;
+        file.drive.push(drive);
+    });
+    let link = f.dir.join("state/disks/disk-1.raw");
+    let overlay = link.with_extension("raw.overlay");
+    let listed = link.with_extension("raw.overlay.dirty");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    fs::write(&overlay, [b'N'; 2 * 512]).unwrap();
+    fs::write(&listed, [1u64, 1].map(u64::to_le_bytes).concat()).unwrap();
+
+    let options = engine_options(&f.engines(), &f.dir, &[]).unwrap();
+    let said = "Iris holds what the guest wrote";
+    assert!(options[0].differences[0].message.starts_with(said));
+    assert!(options[1].problems[0].message.starts_with(said));
+
+    // iris would put them over any image the drive has.
+    let other = f.root.path().join("other.raw");
+    fs::write(&other, [b'X'; 3 * 512]).unwrap();
+    let use_image = |image: &PathBuf| {
+        f.edit(|file| file.drive[0].image = image.to_str().unwrap().into());
+    };
+    use_image(&other);
+    let error = fold(&f).unwrap_err().to_string();
+    assert!(error.contains("holds writes to"), "{error}");
+    use_image(&image);
+
+    fold(&f).unwrap();
+    let file = read_machine(&f.dir).unwrap();
+    let folded = fs::read(f.dir.join(&file.drive[0].image)).unwrap();
+    assert!(folded == [[b'B'; 512], [b'N'; 512], [b'B'; 512]].concat());
+    assert!(fs::read(&image).unwrap() == [b'B'; 3 * 512]);
+    assert!(!overlay.exists() && !listed.exists() && !link.is_symlink());
+    assert_eq!(f.other_option().problems, []);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_fold_refuses_writes_to_another_image() {
     let (f, image, overlay) = with_overlay();
     fs::write(&image, [b'X'; 2 << 16]).unwrap();

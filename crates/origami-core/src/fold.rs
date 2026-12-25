@@ -41,6 +41,11 @@ impl Held {
         })
     }
 
+    /// Whether the writes are in the machine's state, so nothing else uses them.
+    pub fn owned(&self) -> bool {
+        self.at.starts_with(self.dir.state())
+    }
+
     /// The image an earlier fold wrote and the machine now uses. One the
     /// machine never got to use is removed.
     pub fn finished(&self) -> Result<bool> {
@@ -54,7 +59,7 @@ impl Held {
         };
         if named != self.drive.image {
             remove_if_there(&self.dir.resolve(&named))?;
-        } else if self.at.is_dir() {
+        } else if self.owned() {
             return Ok(true);
         }
         fs::remove_file(receipt)?;
@@ -105,10 +110,18 @@ impl Held {
         Ok(name)
     }
 
-    /// Drop an overlay's folder once the machine uses the folded image. A file
+    /// Drop the writes in the machine's state once it uses the folded image. A file
     /// beside an image stays: the image may not be this machine's alone.
     pub fn retire(&self) -> Result<()> {
         if !self.at.is_dir() {
+            if self.owned() {
+                // An iris started later would put them over the next image.
+                let mut listed = self.at.clone().into_os_string();
+                listed.push(".dirty");
+                remove_if_there(Path::new(&listed))?;
+                remove_if_there(&self.at)?;
+                remove_if_there(&self.dir.iris_disk_link(&self.drive))?;
+            }
             return self.forget();
         }
         // Moved first: an engine refuses a folder with half its files.
@@ -145,6 +158,15 @@ impl Held {
         let at = &self.at;
         if at.is_dir() {
             return self.overlay(base);
+        }
+        // Where iris was given a copy, there is nothing to compare.
+        let link = self.dir.iris_disk_link(&self.drive);
+        if self.owned() && link.is_symlink() {
+            let image = fs::read_link(link)?;
+            if image.canonicalize().ok() != Some(base.canonicalize()?) {
+                let (at, image, base) = (at.display(), image.display(), base.display());
+                return Err(format!("{at} holds writes to {image}, not to {base}").into());
+            }
         }
         let mut unfinished = [".folding", ".new"].iter().map(|suffix| {
             let mut path = at.clone().into_os_string();

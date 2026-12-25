@@ -205,7 +205,9 @@ impl Engine for IrisEngine {
     }
 
     fn guest_writes(&self, dir: &MachineDir, drive: &Drive) -> Vec<PathBuf> {
-        dir.guest_writes("iris-overlays", &[".diff.chd", ".overlay"], drive)
+        let mut writes = dir.linked_iris_writes(drive);
+        writes.extend(dir.external_iris_writes(drive));
+        writes
     }
 
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {

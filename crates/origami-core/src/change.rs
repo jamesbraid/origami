@@ -849,7 +849,10 @@ impl Staged<'_> {
         let index = self.drive_named(name)?;
         let dir = MachineDir::new(self.dir);
         let drive = self.file.drive[index].clone();
-        let mut held = self.engine.guest_writes(&dir, &drive);
+        let own = self.engine.guest_writes(&dir, &drive);
+        let mut held = own.clone();
+        let external = dir.external_iris_writes(&drive).into_iter();
+        held.extend(external.filter(|at| !own.contains(at)));
         let Some(at) = held.pop() else {
             let line = format!("{name} has nothing outside its image, {}", drive.image);
             self.report.result(line);
@@ -857,7 +860,10 @@ impl Staged<'_> {
         };
         if let Some(other) = held.pop() {
             let (at, other) = (at.display(), other.display());
-            return Err(format!("{at} and {other} both hold writes to {name}").into());
+            return Err(format!(
+                "{at} and {other} both hold writes to {name}; keep one and move the other away"
+            )
+            .into());
         }
         let held = Held::take(dir, drive, at)?;
         if !held.finished()? {
@@ -865,7 +871,7 @@ impl Staged<'_> {
             self.created.push(self.dir.join(&image));
             let base = held.dir.resolve(&held.drive.image);
             let mut unused = format!("this machine no longer uses {}", base.display());
-            if !held.at.is_dir() {
+            if !held.owned() {
                 unused.push_str(&format!(" and {}", held.at.display()));
             }
             self.report.detail(unused);

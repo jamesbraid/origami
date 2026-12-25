@@ -264,7 +264,8 @@ fn copy_tree(
         let ft = fs::symlink_metadata(&from)?.file_type();
         if ft.is_dir() {
             create_private_dir(&to)?;
-            let child_is_state = name == "state" && !is_state;
+            // A link iris was given its disk through is made again at each start.
+            let child_is_state = name == "state" || is_state;
             copy_tree(&from, &to, child_is_state, reflinked, copied)?;
             sync_dir(&to);
         } else if ft.is_file() {
@@ -453,6 +454,16 @@ mod tests {
         std::os::unix::fs::symlink("../../big.raw", src.join("drives/disk.raw")).unwrap();
         copy_tree(&src, &dst, false, &mut 0, &mut 0).unwrap();
         assert_eq!(fs::read(dst.join("drives/disk.raw")).unwrap(), b"irix");
+
+        // The one an iris was given its disk through would name the source's.
+        let disks = src.join("state/disks");
+        fs::create_dir_all(&disks).unwrap();
+        std::os::unix::fs::symlink(src.join("drives/disk.raw"), disks.join("disk-1.raw")).unwrap();
+        fs::write(disks.join("disk-1.raw.overlay"), b"writes").unwrap();
+        fs::remove_dir_all(&dst).unwrap();
+        fs::create_dir(&dst).unwrap();
+        copy_tree(&src, &dst, false, &mut 0, &mut 0).unwrap();
+        assert_eq!(fs::read_dir(dst.join("state/disks")).unwrap().count(), 1);
     }
 
     #[test]

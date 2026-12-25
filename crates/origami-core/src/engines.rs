@@ -292,10 +292,15 @@ impl<'a> View<'a> {
     fn held_by_another(&self, id: &str, drive: &Drive) -> Option<String> {
         let name = engine_name(id);
         let mut others = self.engines.iter().filter(|other| other.info().id != id);
-        let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty())?;
+        let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty());
+        let other = other.map(|other| other.info().id);
+        // One of the user's own runs a machine without being its engine, also where
+        // Origami has no iris in it.
+        let external = || !self.dir.external_iris_writes(drive).is_empty();
+        let other = other.or_else(|| (id != "iris" && external()).then(|| "iris".into()))?;
         Some(format!(
             "{} holds what the guest wrote to {} outside its image, where {name} would not see it",
-            engine_name(&other.info().id),
+            engine_name(&other),
             crate::facade::drive_title(&self.file, drive)
         ))
     }
