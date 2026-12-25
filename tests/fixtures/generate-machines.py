@@ -45,7 +45,7 @@ magnum.1
 OFFERING_KEYS = """id product topology nodes smp cpus-per-node default-cpu-model
 processor memory-per-node-mib machine-options init-inputs storage scsi-adapters
 needs-debug-leds-off settings setting-groups consoles networks hostid-source
-clock firmware launch-recipe""".split()
+clock firmware launch-recipe serial-lines""".split()
 TOPOLOGY_KEYS = ["name", "processor-options", "graphics"]
 
 

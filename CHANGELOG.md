@@ -65,6 +65,13 @@ Fixes:
   down, and the machine had to be reset.
 - O2: a machine no longer stops with a QEMU crash when the guest changes the
   display timing while the screen is being redrawn.
+- O2: Windows NT Setup no longer stops with STOP 0x2E, and PROM settings
+  changed with `setenv` are all saved. Writes to the flash could fail when
+  your computer was busy.
+- O2: Flint 5.5 no longer stops the machine when it first draws.
+- DM8 board: sound no longer loses pieces when your computer is briefly busy.
+  After a stall it can play up to a second late.
+- Tezro: a machine with a DM3 board starts. It hung at "Discovering local IO".
 - Origin 200 and Origin 300: a large paste or upload to the serial console no
   longer leaves IRIX deaf until a reset.
 - Debugging: gdb and the monitor read kernel addresses while a program is

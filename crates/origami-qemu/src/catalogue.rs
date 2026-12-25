@@ -510,7 +510,42 @@ pub fn translate(wire: Value) -> Result<Machines> {
             .engine
             .insert(ENGINE.into(), serde_json::json!({ "target": target }));
     }
+    drop_pipe_settings(&mut machines)?;
     Ok(machines)
+}
+
+/// A `-global` cannot change what a pipe's own `-device` spells out, so a
+/// setting for such a property would be taken and do nothing.
+fn drop_pipe_settings(machines: &mut Machines) -> Result<()> {
+    let mut globals = vec![];
+    for definition in &machines.setting_definitions {
+        let target = crate::settings::target(definition)?;
+        if let (Some(device), Some(property)) = (target.device, target.property) {
+            globals.push((definition.name.clone(), device, property));
+        }
+    }
+    for offering in &mut machines.offerings {
+        let families: Vec<_> = machines
+            .topologies
+            .iter()
+            .filter(|t| t.name == offering.topology)
+            .filter_map(|t| t.graphics.as_ref())
+            .flat_map(|g| g.slots.iter().flat_map(|slot| &slot.families))
+            .collect();
+        offering.settings.retain(|setting| {
+            !globals.iter().any(|(name, device, property)| {
+                *name == setting.name
+                    && families.iter().any(|family| {
+                        family.device == *device
+                            && family
+                                .products
+                                .iter()
+                                .any(|product| product.settings.iter().any(|s| s.name == *property))
+                    })
+            })
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -665,6 +700,19 @@ mod tests {
         let machines = translate(wire).unwrap();
         let refused = machines.setting_definitions[0].refused.as_deref().unwrap();
         assert!(refused.contains("backs serial lines"), "{refused}");
+    }
+
+    #[test]
+    fn a_setting_the_pipe_already_spells_out_is_left_out() {
+        let machines = test_machines();
+        let offering = machines
+            .offerings
+            .iter()
+            .find(|o| o.topology == "onyx2-rack")
+            .unwrap();
+        let names: Vec<_> = offering.settings.iter().map(|s| &s.name).collect();
+        assert!(names.iter().any(|n| *n == "pixel-depth"), "{names:?}");
+        assert!(!names.iter().any(|n| *n == "display"), "{names:?}");
     }
 
     #[test]
