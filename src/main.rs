@@ -440,16 +440,21 @@ const NO_IRIS: &str = "this origami was built without iris; rebuild it with --fe
 /// Whether this origami can start an iris machine: linked in, or an external
 /// binary named in the environment.
 fn iris_available() -> bool {
-    cfg!(feature = "iris") || resolve_iris_bin(None).is_some()
+    cfg!(feature = "iris") || matches!(resolve_iris_bin(origami_iris::ENGINE, None), Ok(Some(_)))
 }
 
-fn resolve_iris_bin(flag: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = flag {
-        return Some(p.to_path_buf());
+fn resolve_iris_bin(engine: &str, flag: Option<&Path>) -> Result<Option<PathBuf>> {
+    if engine != origami_iris::ENGINE {
+        return match flag {
+            Some(_) => Err("this machine runs on QEMU; pass --engine iris with --iris".into()),
+            None => Ok(None),
+        };
     }
-    std::env::var_os("ORIGAMI_IRIS")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    Ok(flag.map(Path::to_path_buf).or_else(|| {
+        std::env::var_os("ORIGAMI_IRIS")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }))
 }
 
 /// `--icount` and `--rtc` set QEMU's clock; neither iris acts on them.
@@ -1031,9 +1036,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 None => file.engine.id.as_str(),
             };
             let iris = effective_engine == origami_iris::ENGINE;
-            let iris_bin = iris
-                .then(|| resolve_iris_bin(args.iris.as_deref()))
-                .flatten();
+            let iris_bin = resolve_iris_bin(effective_engine, args.iris.as_deref())?;
             if let Some(choice) = args.engine {
                 if choice == EngineChoice::Iris && choice.as_str() != file.engine.id {
                     if iris_bin.is_none() {
@@ -1245,9 +1248,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 Some(choice) => choice.as_str(),
                 None => file.engine.id.as_str(),
             };
-            let iris_bin = (effective_engine == origami_iris::ENGINE)
-                .then(|| resolve_iris_bin(args.iris.as_deref()))
-                .flatten();
+            let iris_bin = resolve_iris_bin(effective_engine, args.iris.as_deref())?;
             let offer = loaded.offering()?;
             #[cfg(target_os = "android")]
             if args.private_sockets.is_none()

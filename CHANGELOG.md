@@ -26,6 +26,8 @@ New:
 - `--icount N` is refused when the machine does not list that shift.
 
 Fixes:
+- `run --iris BIN` on a QEMU machine is refused without `--engine iris`. It
+  used to start QEMU without saying so.
 - `origami logs --stream serial` works on machines that run on iris. No serial
   log was written for them.
 - An O2 on an external iris keeps its PROM settings, and port forwards on an

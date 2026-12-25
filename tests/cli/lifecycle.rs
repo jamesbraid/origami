@@ -816,6 +816,24 @@ fn qemu_clock_options_are_refused_on_iris() {
 }
 
 #[test]
+fn an_iris_program_is_not_ignored_on_a_qemu_machine() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    for verb in [&["run", "-m", path][..], &["serve", path]] {
+        let output = support::origami(root)
+            .args(verb)
+            .args(["--iris", "no-such-iris"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{verb:?}");
+        assert!(stderr.contains("--engine iris"), "{stderr}");
+    }
+}
+
+#[test]
 fn serial_send_can_press_return() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
