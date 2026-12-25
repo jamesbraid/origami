@@ -836,6 +836,7 @@ pub fn launch(
         push(extra.clone());
     }
 
+    crate::clock::forget_flash_record(dir, state_dir, &build)?;
     // Keep Iris's CI overlay files inside state_dir instead of host /tmp.
     let mut child = cmd
         .env("TMPDIR", state_dir.join("state"))

@@ -337,6 +337,7 @@ pub fn serve_with_options(
         if start_muted {
             iris::host_audio::set_muted(true);
         }
+        crate::clock::forget_flash_record(dir, state_dir, build)?;
         let machine = workstation(cfg)?;
         #[cfg(unix)]
         disks.attached()?;

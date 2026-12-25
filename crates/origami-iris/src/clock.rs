@@ -57,12 +57,6 @@ impl Clocks {
                 ram: false,
                 before: None,
             });
-            // QEMU's record of an O2's flash, which it will not start with once
-            // iris has written the flash. It takes a blank one.
-            let record = beside("state");
-            if dir == run && record.is_file() {
-                std::fs::write(&record, vec![0; std::fs::metadata(&record)?.len() as usize])?;
-            }
         }
         for pair in &mut pairs {
             pair.give()?;
@@ -70,6 +64,19 @@ impl Clocks {
         }
         Ok(Self(if dir == run { pairs } else { vec![] }))
     }
+}
+
+/// Blank QEMU's record of an O2's flash as iris starts on it. QEMU takes a blank one,
+/// but does not start with one of a flash that iris has written since.
+pub(crate) fn forget_flash_record(dir: &Path, run: &Path, build: &Build) -> Result<()> {
+    for store in &build.stores {
+        let record = state_path(dir, store);
+        let record = record.with_file_name(store.file().replace(".raw", "-state.raw"));
+        if dir == run && record.is_file() {
+            std::fs::write(&record, vec![0; record.metadata()?.len() as usize])?;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Clocks {
@@ -272,11 +279,13 @@ mod tests {
             std::fs::read(file("node0-flash.raw.rtc.clock")).unwrap(),
             record(100)
         );
-        // QEMU checks the flash against this record, unless it is blank.
-        assert_eq!(
-            std::fs::read(file("node0-flash-state.raw")).unwrap(),
-            [0; 512]
-        );
+
+        let digest = || std::fs::read(file("node0-flash-state.raw")).unwrap();
+        let own = tempfile::tempdir().unwrap();
+        forget_flash_record(dir.path(), own.path(), &o2).unwrap();
+        assert_eq!(digest(), [9; 512], "a start alone, or a disposable run");
+        forget_flash_record(dir.path(), dir.path(), &o2).unwrap();
+        assert_eq!(digest(), [0; 512]);
 
         let mut kept = [0; 512];
         kept[..0x80].fill(2);
