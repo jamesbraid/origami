@@ -677,10 +677,13 @@ impl DebugBackend for IrisDebugBackend {
 impl IrisDebugBackend {
     fn monitor_ok(&self, cmd: &str) -> Result<String, String> {
         let out = self.send(cmd)?;
-        if let Some(msg) = out.trim().strip_prefix("Error:") {
-            return Err(format!("iris monitor '{cmd}': {}", msg.trim()));
+        let said = out.trim();
+        let error = said.strip_prefix("Error:");
+        // The one failure iris reports without that prefix.
+        match error.or_else(|| said.starts_with("Unknown command").then_some(said)) {
+            Some(error) => Err(format!("iris monitor '{cmd}': {}", error.trim())),
+            None => Ok(out),
         }
-        Ok(out)
     }
 
     fn send_monitor_input(&self, steps: &[Value]) -> Result<Value, String> {
@@ -1537,7 +1540,7 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
 
     #[test]
     fn iris_refuses_an_unknown_command_and_another_processor() {
-        let (port, server) = monitor(&[("nonsense", "Error: Unknown command: nonsense")]);
+        let (port, server) = monitor(&[("nonsense", "Unknown command. Type 'help' for list.")]);
         let backend = IrisDebugBackend::new(port, None, "mips64");
         let error = backend.raw("nonsense", false).unwrap_err();
         assert!(error.contains("Unknown command"), "{error}");
