@@ -7,7 +7,7 @@ wrap=$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/jamesbraid/qemu-s
 rev=$(printf '%s\n' "$wrap" | sed -n 's/^revision = //p')
 [ -n "$rev" ] || { echo "no producer revision in $tag's origami-display.wrap" >&2; exit 1; }
 git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch -q origin "$rev"
-paths="crates/origami-display-producer crates/origami-display-wire"
+paths="crates/origami-display-producer crates/origami-display-wire :!crates/origami-display-producer/tests"
 if ! git diff --quiet "$rev" HEAD -- $paths; then
     echo "QEMU $tag builds the display producer from $rev, which differs from this commit's:" >&2
     git diff --stat "$rev" HEAD -- $paths >&2
