@@ -539,7 +539,7 @@ StandIns { engine: "Iris", parts: ["processor 0"], moves: true }: Alert {
         },
     ],
 }
-FoldDrives { engine: "Iris", drives: ["System disk", "Disk 2"] }: Alert {
+FoldDrives { engine: "Iris", drives: ["System disk", "Disk 2"], moves: true }: Alert {
     title: "Copy the disks and move to Iris?",
     body: "What IRIX wrote is kept apart from the disk image, where Iris cannot read it. Origami copies both to a new image in the machine's folder, for: System disk, Disk 2. This takes a while and as much space as the disk. The old image is not changed.",
     buttons: [
@@ -549,6 +549,20 @@ FoldDrives { engine: "Iris", drives: ["System disk", "Disk 2"] }: Alert {
         },
         AlertButton {
             label: "Copy and move",
+            role: Destructive,
+        },
+    ],
+}
+FoldDrives { engine: "Iris", drives: ["System disk"], moves: false }: Alert {
+    title: "Copy the disks?",
+    body: "What IRIX wrote is kept apart from the disk image, where Iris cannot read it. Origami copies both to a new image in the machine's folder, for: System disk. This takes a while and as much space as the disk. The old image is not changed.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Copy",
             role: Destructive,
         },
     ],

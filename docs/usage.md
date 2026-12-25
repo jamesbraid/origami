@@ -265,7 +265,8 @@ Windows cannot do this for an `--overlay` disk that QEMU wrote to, and refuses.
 
 It does not change the image the disk had, so a shared one stays as it was. A
 copy takes minutes for a large disk and needs room for all the disk holds. If it
-is cut short, run it again. In the app, a copy you cancel changes no disk.
+is cut short, run it again. In the app, the button is beside the engine in the
+machine's settings, and a copy you cancel changes no disk.
 
 Stop the machine before changing its drives.
 

@@ -398,7 +398,8 @@ fn stand_ins_button(
     button
 }
 
-/// Copies the drives with the guest's writes and moves the machine, once the person agrees.
+/// Copies the drives with the guest's writes, and moves the machine if it is on another
+/// engine, once the person agrees.
 fn fold_button(
     app: &Rc<App>,
     parent: &adw::ApplicationWindow,
@@ -407,7 +408,7 @@ fn fold_button(
     option: &EngineRow,
 ) -> gtk::Button {
     let button = gtk::Button::builder()
-        .label(UiString::CopyTheDisksAndMove.text())
+        .label(&option.copy_label)
         .valign(gtk::Align::Center)
         .build();
     button.set_widget_name(&format!("settings.fold.{}", option.id));
@@ -417,31 +418,30 @@ fn fold_button(
         let kind = AlertKind::FoldDrives {
             engine: option.name.clone(),
             drives: titles(&option.drives),
+            moves: !option.current,
         };
         let (a, p, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
-        let (engine, drives) = (option.id.clone(), ids(&option.drives));
+        let option = option.clone();
         alerts::confirm(&app, &parent, kind, move || {
-            fold_and_move(&a, &p, &m, &dialog, &engine, &drives)
+            fold_and_move(&a, &p, &m, &dialog, &option)
         });
     });
     button
 }
 
-/// Copy `drives` and move to `engine`, with the progress over the settings until it ends.
+/// Copy the drives of `to` and move to it, with the progress over the settings until it ends.
 fn fold_and_move(
     app: &Rc<App>,
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     settings: &Prefs,
-    engine: &str,
-    drives: &[String],
+    to: &EngineRow,
 ) {
-    let op = match m.machine.fold_and_move(engine, drives) {
+    let op = match m.machine.fold_and_move(&to.id, &ids(&to.drives)) {
         Ok(op) => op,
         Err(e) => return settings.add_toast(crate::window::new_toast(&e.to_string())),
     };
-    let (dialog, go, bar, line, stop, err) =
-        edit_dialog(UiString::CopyTheDisksAndMove.text(), "", &[]);
+    let (dialog, go, bar, line, stop, err) = edit_dialog(&to.copy_label, "", &[]);
     go.set_visible(false);
     dialog.set_can_close(false);
     stop.set_widget_name("settings.fold.cancel");

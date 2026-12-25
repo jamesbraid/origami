@@ -560,6 +560,12 @@ fn platform(p: Platform) -> String {
         AlertKind::FoldDrives {
             engine: "Iris".into(),
             drives: vec!["System disk".into(), "Disk 2".into()],
+            moves: true,
+        },
+        AlertKind::FoldDrives {
+            engine: "Iris".into(),
+            drives: vec!["System disk".into()],
+            moves: false,
         },
         AlertKind::RemoveModule {
             title: "001c04 c-brick (4 CPUs)".into(),

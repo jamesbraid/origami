@@ -1043,8 +1043,11 @@ pub struct OrigamiEngineRow {
     /// own in their place; empty where that is not needed or not enough.
     pub stand_ins: Vec<OrigamiNamed>,
     /// The drives to pass to `fold_and_move` once the person agrees to have
-    /// them copied; empty where that is not needed or not enough.
+    /// them copied; empty where that is not needed or not enough. The engine
+    /// the machine is on has some where it does not see their changes.
     pub drives: Vec<OrigamiNamed>,
+    /// What the button that copies `drives` says.
+    pub copy_label: String,
 }
 
 /// Something with an id, and the title a person knows it by.
@@ -1068,6 +1071,7 @@ impl From<f::EngineRow> for OrigamiEngineRow {
             notes: row.notes,
             stand_ins: row.stand_ins.into_iter().map(named).collect(),
             drives: row.drives.into_iter().map(named).collect(),
+            copy_label: row.copy_label,
         }
     }
 }

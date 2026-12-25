@@ -74,6 +74,8 @@ pub enum AlertKind {
     FoldDrives {
         engine: String,
         drives: Vec<String>,
+        /// Whether the machine is on another engine now.
+        moves: bool,
     },
     /// Quitting while the disks of these machines are copied for a move.
     QuitCopying {
@@ -238,13 +240,20 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
                 vec![cancel(), button(UiString::Remove.text(), Destructive)],
             )
         }
-        AlertKind::FoldDrives { engine, drives } => (
-            format!("Copy the disks and move to {engine}?"),
+        AlertKind::FoldDrives {
+            engine,
+            drives,
+            moves,
+        } => (
+            match moves {
+                true => format!("Copy the disks and move to {engine}?"),
+                false => "Copy the disks?".into(),
+            },
             format!(
                 "What IRIX wrote is kept apart from the disk image, where {engine} cannot read it. Origami copies both to a new image in the machine's folder, for: {}. This takes a while and as much space as the disk. The old image is not changed.",
                 drives.join(", ")
             ),
-            vec![cancel(), button("Copy and move", Destructive)],
+            vec![cancel(), button(if *moves { "Copy and move" } else { "Copy" }, Destructive)],
         ),
     };
     if let AlertKind::Remove { disk_left, .. } = kind {

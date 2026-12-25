@@ -297,7 +297,7 @@ public sealed class UniffiCoreClient : ICoreClient
     };
 
     public Task<IReadOnlyList<EngineChoice>> EngineChoicesAsync(string key) => Task.Run<IReadOnlyList<EngineChoice>>(() =>
-        M(key).EngineRows().Select(r => new EngineChoice(r.Id, r.Name, r.Current, r.Selectable, r.Notes, NamedOf(r.StandIns), NamedOf(r.Drives))).ToList());
+        M(key).EngineRows().Select(r => new EngineChoice(r.Id, r.Name, r.Current, r.Selectable, r.Notes, NamedOf(r.StandIns), NamedOf(r.Drives), r.CopyLabel)).ToList());
 
     static IReadOnlyList<Named> NamedOf(OrigamiNamed[] all) => all.Select(n => new Named(n.Id, n.Title)).ToList();
 

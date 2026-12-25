@@ -818,16 +818,18 @@ impl Machine {
     }
 
     /// Copy the drives [`EngineRow::drives`] names with the guest's writes, and move the
-    /// stopped machine to `engine`. Until all are copied it can be cancelled and changes none.
+    /// stopped machine to `engine`, unless it is on it. Until all are copied it can be
+    /// cancelled and changes none.
     pub fn fold_and_move(&self, engine: &str, drives: &[String]) -> CoreResult<Operation> {
         self.inner.claim_edit()?;
         let machine = self.inner.clone();
         let (engine, drives) = (engine.to_string(), drives.to_vec());
+        let moves = machine.engine().info().id != engine;
         let copy = self.spawn("Copy and move", true, move |control| {
             let _editing = Editing(&machine.run);
             let result = machine.fold_and_move(control, &engine, &drives);
             if let Err(error) = &result {
-                if error.kind != ErrorKind::Cancelled {
+                if moves && error.kind != ErrorKind::Cancelled {
                     let mut error = error.clone();
                     error.kind = ErrorKind::NotMoved;
                     machine.run.lock().unwrap().start_error = Some(error);
@@ -2248,7 +2250,9 @@ impl MachineInner {
         engine: &str,
         drives: &[String],
     ) -> CoreResult<()> {
-        let from = super::engine_name(&self.engine().info().id);
+        let from = self.engine().info().id;
+        let moves = from != engine;
+        let from = super::engine_name(&from);
         let titles = self.drive_titles()?;
         let copied = |name: &str, done: u64, size: u64| {
             if control.is_cancelled() {
@@ -2284,13 +2288,17 @@ impl MachineInner {
             if control.is_cancelled() {
                 error.kind = ErrorKind::Cancelled;
             }
-            error.message = format!(
-                "No disk was changed, and the machine stays on {from}: {}",
-                error.message
-            );
+            let stays = match moves {
+                true => format!(", and the machine stays on {from}"),
+                false => String::new(),
+            };
+            error.message = format!("No disk was changed{stays}: {}", error.message);
             error
         })?;
         self.reload()?;
+        if !moves {
+            return Ok(());
+        }
         self.on_engine(Some(engine), &[], || Ok(()))
             .map_err(|mut error| {
                 let drives = titles.iter().filter(|drive| drives.contains(&drive.id));

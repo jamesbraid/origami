@@ -218,6 +218,7 @@ ui_strings! {
     StartAgain => "Start again",
     StartOver => "Start over",
     StartWithStandIns => "Start with stand-ins…",
+    CopyTheDisks => "Copy the disks…",
     CopyTheDisksAndMove => "Copy the disks and move…",
     Started => "Started",
     StartingUpTheSystem => "Starting up the system…",

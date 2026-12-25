@@ -25,6 +25,9 @@ pub struct EngineOption {
     /// The processors that both it and the machine's engine have and that can
     /// go in place of the machine's own, which it lacks.
     pub shared_processors: Vec<String>,
+    /// On the machine's own engine, the drives whose guest writes it does not
+    /// see and a fold would bring to it.
+    pub unseen: Vec<String>,
 }
 
 impl EngineOption {
@@ -72,9 +75,12 @@ impl EngineOption {
         parts
     }
 
-    /// The drives to fold before it can run the machine; none where that is
-    /// not needed or not enough.
+    /// The drives to fold before it runs the machine with all the guest wrote;
+    /// none where that is not needed or not enough.
     pub fn drives_to_fold(&self) -> Vec<String> {
+        if self.can_run() {
+            return self.unseen.clone();
+        }
         let name = |p: &Problem| {
             let drive = p.part.strip_prefix("drive/")?;
             (p.code == Problem::UNFOLDED).then(|| drive.to_string())
@@ -118,6 +124,10 @@ impl HeldElsewhere {
             true => Problem::UNFOLDED,
             false => "drive",
         }
+    }
+
+    fn difference(&self, drive: &Drive) -> Difference {
+        Difference::new(&format!("drive/{}", drive.name), &self.message)
     }
 }
 
@@ -169,6 +179,7 @@ impl<'a> View<'a> {
             problems: vec![],
             differences: vec![],
             shared_processors: vec![],
+            unseen: vec![],
         };
         let machines = match engine.describe() {
             Ok(machines) => machines,
@@ -200,7 +211,12 @@ impl<'a> View<'a> {
         }
         self.check_drives(engine, &mut option);
         if option.remembered {
-            option.differences.extend(self.unseen_writes(engine));
+            for (drive, held) in self.unseen_writes(engine) {
+                if held.can_fold {
+                    option.unseen.push(drive.name.clone());
+                }
+                option.differences.push(held.difference(drive));
+            }
         }
         self.check_stores(&build, &mut option);
         self.check_rules(engine, &file, &machines, &build, &mut option);
@@ -337,15 +353,13 @@ impl<'a> View<'a> {
 
     /// What the engine the machine is on does not see of its disks, left by a
     /// start on another. One that has writes of its own is where the guest is.
-    fn unseen_writes(&self, engine: &dyn Engine) -> Vec<Difference> {
+    fn unseen_writes(&self, engine: &dyn Engine) -> Vec<(&Drive, HeldElsewhere)> {
         let mine = |drive: &&Drive| engine.guest_writes(&self.dir, drive).is_empty();
         let drives = self.file.drive.iter().filter(mine);
         drives
             .filter_map(|drive| {
-                let message = self
-                    .held_by_another(&engine.info().id, drive, false)?
-                    .message;
-                Some(Difference::new(&format!("drive/{}", drive.name), message))
+                let held = self.held_by_another(&engine.info().id, drive, false)?;
+                Some((drive, held))
             })
             .collect()
     }
@@ -444,13 +458,15 @@ impl<'a> View<'a> {
                 let build = machines.build(&self.file.machine)?;
                 let (problems, mut differences) =
                     machines.check_parts(&build, &self.file, self.stand_ins);
-                differences.extend(self.unseen_writes(self.engines[chosen]));
+                let unseen = self.unseen_writes(self.engines[chosen]);
+                differences.extend(unseen.iter().map(|(drive, held)| held.difference(drive)));
                 let option = EngineOption {
                     engine: ids[chosen].clone(),
                     problems,
                     differences,
                     remembered: true,
                     shared_processors: vec![],
+                    unseen: vec![],
                 };
                 (chosen, option)
             }
@@ -606,6 +622,7 @@ pub fn check_guest_writes(engines: &[&dyn Engine], dir: &Path, engine: &str) -> 
         differences: vec![],
         remembered: false,
         shared_processors: vec![],
+        unseen: vec![],
     };
     for drive in &view.file.drive {
         if let Some(held) = view.held_by_another(engine, drive, true) {

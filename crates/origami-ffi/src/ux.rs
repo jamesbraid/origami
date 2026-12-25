@@ -278,6 +278,7 @@ pub enum OrigamiAlertKind {
     FoldDrives {
         engine: String,
         drives: Vec<String>,
+        moves: bool,
     },
     QuitCopying {
         names: Vec<String>,
@@ -312,7 +313,15 @@ pub fn origami_alert(kind: OrigamiAlertKind, platform: OrigamiPlatform) -> Origa
             parts,
             moves,
         },
-        K::FoldDrives { engine, drives } => f::AlertKind::FoldDrives { engine, drives },
+        K::FoldDrives {
+            engine,
+            drives,
+            moves,
+        } => f::AlertKind::FoldDrives {
+            engine,
+            drives,
+            moves,
+        },
         K::QuitCopying { names } => f::AlertKind::QuitCopying { names },
         K::RemoveModule {
             title,

@@ -451,9 +451,10 @@ fn a_fold_cut_short_is_finished_or_made_again() {
     assert!(!overlay.exists());
 }
 
+/// A machine with what an iris of the user's own wrote to its disk: the image, and
+/// the writes and the sectors they are for.
 #[cfg(unix)]
-#[test]
-fn what_an_iris_of_the_users_own_wrote_is_folded_too() {
+fn with_external_writes() -> (Fixture, [PathBuf; 3]) {
     let f = fixture(|_| ());
     let image = f.root.path().join("disk.raw");
     fs::write(&image, [b'B'; 3 * 512]).unwrap();
@@ -469,6 +470,55 @@ fn what_an_iris_of_the_users_own_wrote_is_folded_too() {
     std::os::unix::fs::symlink(&image, &link).unwrap();
     fs::write(&overlay, [b'N'; 2 * 512]).unwrap();
     fs::write(&listed, [1u64, 1].map(u64::to_le_bytes).concat()).unwrap();
+    (f, [image, overlay, listed])
+}
+
+/// The engine the machine is on does not see them, and gets them without a move.
+#[cfg(unix)]
+#[test]
+fn the_disks_are_copied_for_the_engine_the_machine_is_on() {
+    let (f, [_, overlay, _]) = with_external_writes();
+    let engines: Vec<Arc<dyn Engine>> = vec![Arc::new(FakeEngine::new())];
+    let config = facade::Config::new(f.root.path());
+    let core = facade::Core::new(config, engines, None).unwrap();
+    let machine = core.open_machine(f.dir.to_str().unwrap()).unwrap();
+    let row = machine.engine_rows().unwrap().remove(0);
+    assert!(row.current && row.selectable);
+    assert_eq!(row.copy_label, "Copy the disks…");
+    let drives: Vec<_> = row.drives.into_iter().map(|drive| drive.id).collect();
+    assert_eq!(drives, ["system"]);
+    let copy = || {
+        let copying = machine.fold_and_move("fake", &drives).unwrap();
+        copying.wait(Some(std::time::Duration::from_secs(20)))
+    };
+
+    // A failed copy is no failed move, which the machine's page would report.
+    let unfinished = overlay.with_extension("overlay.new");
+    fs::write(&unfinished, b"").unwrap();
+    let failed = copy();
+    let facade::OperationState::Failed(error) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(
+        error.message.starts_with("No disk was changed: "),
+        "{error}"
+    );
+    assert_eq!(machine.view().start_error, None);
+
+    fs::remove_file(unfinished).unwrap();
+    assert_eq!(copy(), facade::OperationState::Succeeded);
+    assert_eq!(f.current(), "fake");
+    let row = machine.engine_rows().unwrap().remove(0);
+    assert!(row.drives.is_empty() && row.notes.is_empty(), "{row:?}");
+    let image = read_machine(&f.dir).unwrap().drive.remove(0).image;
+    assert_eq!(fs::read(f.dir.join(image)).unwrap()[512..1024], [b'N'; 512]);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_an_iris_of_the_users_own_wrote_is_folded_too() {
+    let (f, [image, overlay, listed]) = with_external_writes();
+    let link = f.dir.join("state/disks/disk-1.raw");
 
     let options = engine_options(&f.engines(), &f.dir, &[]).unwrap();
     let said = "An iris of your own (--iris) holds what the guest wrote";

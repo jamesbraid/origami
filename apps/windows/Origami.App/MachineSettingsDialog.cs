@@ -209,7 +209,7 @@ public static class MachineSettingsDialog
                 var line = new TextBlock();
                 copying = new CancellationTokenSource();
                 body.Children.Clear();
-                body.Children.Add(Heading(Ui.T(OrigamiUiString.CopyTheDisksAndMove)));
+                body.Children.Add(Heading(to.CopyLabel));
                 body.Children.Add(bar); body.Children.Add(line);
                 var question = new StackPanel();
                 TaskCompletionSource<bool>? quit = null;
@@ -256,9 +256,9 @@ public static class MachineSettingsDialog
                         await Rebuild();
                     }));
                 if (engine.Drives.Count > 0)
-                    tools.Children.Add(Button(Ui.T(OrigamiUiString.CopyTheDisksAndMove), "settings.fold." + engine.Id, true, async () =>
+                    tools.Children.Add(Button(engine.CopyLabel, "settings.fold." + engine.Id, true, async () =>
                     {
-                        asking = (new OrigamiAlertKind.FoldDrives(engine.Name, engine.Drives.Select(d => d.Title).ToArray()), () => CopyAndMove(engine));
+                        asking = (new OrigamiAlertKind.FoldDrives(engine.Name, engine.Drives.Select(d => d.Title).ToArray(), !engine.Current), () => CopyAndMove(engine));
                         await Rebuild();
                     }));
                 var pick = new RadioButton { GroupName = "settings.engine", IsChecked = engine.Current, IsEnabled = engine.Selectable, MinWidth = 0 };

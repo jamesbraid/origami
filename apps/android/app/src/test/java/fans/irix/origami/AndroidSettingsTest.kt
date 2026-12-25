@@ -17,7 +17,7 @@ class AndroidSettingsTest {
     }
 
     @Test fun anEngineThatCannotRunTheMachineSaysWhyAndCannotBePicked() {
-        val iris = OrigamiEngineRow("iris", "Iris", false, false, listOf("no such processor"), emptyList(), emptyList())
+        val iris = OrigamiEngineRow("iris", "Iris", false, false, listOf("no such processor"), emptyList(), emptyList(), "")
         val qemu = iris.copy(id = "qemu", name = "QEMU", current = true, selectable = true)
         val able = iris.copy(selectable = true, notes = listOf("no L1"))
         assertEquals(listOf(

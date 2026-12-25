@@ -213,7 +213,7 @@ internal fun AndroidMachineSettings(
                 engines.filter { it.drives.isNotEmpty() }.forEach { needs ->
                     SettingValue(needs.name, trailing = {
                         TextButton(onClick = { fold = needs }, enabled = access.hardware) {
-                            Text(settingText(OrigamiUiString.COPY_THE_DISKS_AND_MOVE))
+                            Text(needs.copyLabel)
                         }
                     })
                 }
@@ -385,7 +385,7 @@ internal fun AndroidMachineSettings(
         })
     }
     fold?.takeIf { access.hardware }?.let { needs ->
-        CoreAlertDialog(OrigamiAlertKind.FoldDrives(needs.name, needs.drives.map { it.title }), onDismiss = { fold = null }, onConfirm = {
+        CoreAlertDialog(OrigamiAlertKind.FoldDrives(needs.name, needs.drives.map { it.title }, !needs.current), onDismiss = { fold = null }, onConfirm = {
             fold = null
             onFoldAndMove(needs)
         })

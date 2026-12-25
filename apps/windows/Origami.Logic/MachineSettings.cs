@@ -45,8 +45,8 @@ public sealed record MachineSettings(
     string Engine = "");
 
 /// <summary>What one engine makes of a stopped machine, as the core words it. <c>StandIns</c> are the parts a person has to accept its own in place of,
-/// and <c>Drives</c> the ones to copy before a move.</summary>
-public sealed record EngineChoice(string Id, string Name, bool Current, bool Selectable, IReadOnlyList<string> Notes, IReadOnlyList<Named> StandIns, IReadOnlyList<Named> Drives);
+/// and <c>Drives</c> the ones to copy so that it sees their changes, with <c>CopyLabel</c> on the button.</summary>
+public sealed record EngineChoice(string Id, string Name, bool Current, bool Selectable, IReadOnlyList<string> Notes, IReadOnlyList<Named> StandIns, IReadOnlyList<Named> Drives, string CopyLabel);
 /// <summary>Something with an id, and the title a person knows it by.</summary>
 public sealed record Named(string Id, string Title);
 

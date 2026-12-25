@@ -207,8 +207,8 @@ struct MachineSettings: View {
                             }.disabled(locked || edit.working)
                         }
                         if !option.drives.isEmpty {
-                            Button(ui(.copyTheDisksAndMove)) {
-                                guard app.confirmed(.foldDrives(engine: option.name, drives: option.drives.map(\.title))) else { return }
+                            Button(option.copyLabel) {
+                                guard app.confirmed(.foldDrives(engine: option.name, drives: option.drives.map(\.title), moves: !option.current)) else { return }
                                 edit.foldAndMove(option.id, drives: option.drives.map(\.id))
                             }.disabled(locked || edit.working)
                         }

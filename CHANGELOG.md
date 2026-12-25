@@ -24,7 +24,8 @@ New:
   `qemu-system-mips64el`, which sgi-origami 11.1.90-18 does not.
 - `origami drive fold` puts what a guest wrote to an `--overlay` disk in a new
   image that both engines read, so that machine can change engine too. In the app,
-  Copy the disks and move… does both.
+  Copy the disks and move… does both, and Copy the disks… brings what an iris of
+  your own wrote to the engine the machine is on.
 - **An O2 moves between QEMU and iris too**, with its flash, NVRAM and clock. The
   processor they both build is `r12000-400mhz-2mb`, and a new O2 has an R10000.
   `origami config set --processor` now changes an O2's processor.

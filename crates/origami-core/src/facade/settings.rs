@@ -99,7 +99,10 @@ pub struct EngineRow {
     pub stand_ins: Vec<Named>,
     /// The drives to pass to [`fold_and_move`](super::Machine::fold_and_move)
     /// once the person agrees; empty where that is not needed or not enough.
+    /// The engine the machine is on has some where it does not see their changes.
     pub drives: Vec<Named>,
+    /// What the button that copies `drives` says.
+    pub copy_label: String,
 }
 
 /// Something with an id, and the title a person knows it by.
@@ -116,6 +119,10 @@ impl EngineRow {
             id,
         };
         let folded = option.drives_to_fold();
+        let copy = match option.remembered {
+            true => super::UiString::CopyTheDisks,
+            false => super::UiString::CopyTheDisksAndMove,
+        };
         let drives = drives.iter().filter(|drive| folded.contains(&drive.id));
         Self {
             name: super::engine_name(&option.engine),
@@ -124,6 +131,7 @@ impl EngineRow {
             notes: option.notes(),
             stand_ins: option.stand_ins_needed().into_iter().map(part).collect(),
             drives: drives.cloned().collect(),
+            copy_label: copy.text().into(),
             id: option.engine,
         }
     }

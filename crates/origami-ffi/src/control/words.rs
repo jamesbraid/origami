@@ -175,6 +175,7 @@ mirror!(
     StartAgain,
     StartOver,
     StartWithStandIns,
+    CopyTheDisks,
     CopyTheDisksAndMove,
     Started,
     StartingUpTheSystem,
