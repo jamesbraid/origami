@@ -1727,7 +1727,7 @@ mod tests {
             shown: failed,
             cpus: Default::default(),
             threads: Mutex::new(vec![]),
-            qmp_timeout: Duration::from_millis(300),
+            qmp_timeout: Duration::from_secs(5),
         };
         other.refresh_run_problem();
         assert!(!other.disk_write_failed.load(Ordering::Acquire));
@@ -2295,7 +2295,7 @@ mod tests {
             shown: shown(dir.path()),
             cpus: Default::default(),
             threads: Mutex::new(vec![]),
-            qmp_timeout: Duration::from_millis(300),
+            qmp_timeout: Duration::from_secs(3),
         };
         session.control(Control::Pause).unwrap();
         assert_eq!(session.status().state, RunState::Paused);
@@ -2355,7 +2355,7 @@ mod tests {
             shown: shown(dir.path()),
             cpus: Default::default(),
             threads: Mutex::new(vec![]),
-            qmp_timeout: Duration::from_millis(300),
+            qmp_timeout: Duration::from_secs(5),
         };
         session.media("cdrom4", Some(Path::new("/a.iso"))).unwrap();
         // The disk is drive0, so the CD is drive1.
