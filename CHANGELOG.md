@@ -32,6 +32,8 @@ Fixes:
   slow one as absent.
 - iris: `stop` and the console no longer give up on a busy runner after 2
   seconds.
+- An external iris refuses a drive on a SCSI bus other than 0. It attached
+  the drive to bus 0 without saying so.
 - `config upgrade` removes `timer-cpu-time` from a machine when QEMU no longer
   takes it, and refusals over that setting say to run it.
 - Origin 300, Origin 3000 and Onyx 3000: IOC3 serial ports A and B can be

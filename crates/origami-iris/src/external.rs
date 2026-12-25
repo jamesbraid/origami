@@ -721,6 +721,14 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
             if drive.kind == "tape" {
                 continue;
             }
+            // `[scsi.N]` names the target alone, so iris would put this drive on bus 0.
+            if drive.bus != 0 {
+                return Err(format!(
+                    "an external iris takes drives on SCSI bus 0 only; {} is on bus {}",
+                    drive.name, drive.bus
+                )
+                .into());
+            }
             let base = inp.dir.resolve(&drive.image);
             if is_qcow2(&base) {
                 return Err(format!(
@@ -1411,23 +1419,25 @@ mod tests {
         let spec = resolve_profile(&file).unwrap();
         assert_eq!(spec.profile, "origin200_ip29");
         assert_eq!(spec.primary_line, "ioc3_a");
-        let text = render_external_toml(&TomlInputs {
-            file: &file,
-            spec: &spec,
-            dir: &MachineDir::new(dir.path()),
-            state_dir: state.path(),
-            serial_a: Path::new("/s/a.sock"),
-            serial_b: Path::new("/s/b.sock"),
-            nvram_path: Path::new("/s/nvram.raw"),
-            controller_store: None,
-            prom_path: None,
-            display: false,
-            no_audio: true,
-            ephemeral: true,
-            prom_only: false,
-            guest_stream: None,
-        })
-        .unwrap();
+        let render = |file: &MachineFile| {
+            render_external_toml(&TomlInputs {
+                file,
+                spec: &spec,
+                dir: &MachineDir::new(dir.path()),
+                state_dir: state.path(),
+                serial_a: Path::new("/s/a.sock"),
+                serial_b: Path::new("/s/b.sock"),
+                nvram_path: Path::new("/s/nvram.raw"),
+                controller_store: None,
+                prom_path: None,
+                display: false,
+                no_audio: true,
+                ephemeral: true,
+                prom_only: false,
+                guest_stream: None,
+            })
+        };
+        let text = render(&file).unwrap();
         assert!(text.contains("banks = [128, 128, 0, 0]"), "{text}");
         assert!(text.contains("monitor_port = 0"), "{text}");
         assert!(text.contains("serial_socket_a = \"/s/a.sock\""), "{text}");
@@ -1438,6 +1448,10 @@ mod tests {
             "ephemeral must symlink into state_dir"
         );
         text.parse::<toml::Table>().unwrap();
+
+        file.drive[0].bus = 1;
+        let error = render(&file).unwrap_err().to_string();
+        assert!(error.contains("disk1 is on bus 1"), "{error}");
     }
 
     #[cfg(unix)]
