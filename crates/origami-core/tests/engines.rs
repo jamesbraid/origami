@@ -761,6 +761,11 @@ fn a_failed_start_leaves_the_machine_with_what_the_guest_wrote() {
     drop(chosen);
     assert_eq!(f.current(), "other");
 
+    // It had those before this start, which wrote nothing.
+    f.edit(|file| file.engine.switch("fake"));
+    drop(put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap());
+    assert_eq!(f.current(), "fake");
+
     // Put on the first by hand, it says what it does not see.
     f.edit(|file| file.engine.switch("fake"));
     let chosen = put_on_engine(&f.engines(), &f.dir, None, &[]).unwrap();

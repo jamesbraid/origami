@@ -10,6 +10,7 @@ use origami_machine::{
 use origami_machine::{write_machine, Build, Description, Drive, MachineFile, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// What one engine makes of a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,6 +499,26 @@ struct Moved<'a> {
     dir: PathBuf,
     before: String,
     to: &'a dyn Engine,
+    /// What `to` read of the guest's writes before it ran.
+    had: Written,
+}
+
+/// The files with guest writes, and when each was last written.
+type Written = Vec<(PathBuf, Option<SystemTime>)>;
+
+fn written(engine: &dyn Engine, dir: &MachineDir, file: &MachineFile) -> Written {
+    let writes = file.drive.iter().flat_map(|d| engine.guest_writes(dir, d));
+    let files = writes.flat_map(|at| {
+        let inside = at.read_dir().into_iter().flatten().flatten();
+        let inside: Vec<_> = inside.map(|file| file.path()).collect();
+        std::iter::once(at).chain(inside)
+    });
+    files
+        .map(|path| {
+            let time = path.metadata().and_then(|meta| meta.modified()).ok();
+            (path, time)
+        })
+        .collect()
 }
 
 impl Chosen<'_> {
@@ -512,11 +533,7 @@ impl Moved<'_> {
         let mut file = read_machine(&self.dir)?;
         let dir = MachineDir::new(&self.dir);
         // Only the engine that holds the guest's writes sees them.
-        if file
-            .drive
-            .iter()
-            .any(|d| !self.to.guest_writes(&dir, d).is_empty())
-        {
+        if written(self.to, &dir, &file) != self.had {
             return Ok(());
         }
         file.switch_engine(&self.before, &[]);
@@ -634,6 +651,7 @@ pub fn put_on_engine<'a>(
         dir: dir.to_path_buf(),
         before,
         to: engine,
+        had: written(engine, &view.dir, &file),
     });
     Ok(chosen)
 }
