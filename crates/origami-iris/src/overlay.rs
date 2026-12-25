@@ -5,6 +5,7 @@
 #![cfg_attr(not(feature = "runner"), allow(dead_code))]
 
 use crate::config::drive_id;
+use origami_machine::dir::MachineDir;
 use origami_machine::protected_media::BaseIdentity;
 use origami_machine::{Drive, MachineFile, Result};
 use std::io::Write;
@@ -306,9 +307,8 @@ impl Disks {
 }
 
 /// The name of a drive's image in `state`, where an external iris also keeps its writes.
-fn link_path(state_dir: &Path, drive: &Drive, base: &Path) -> PathBuf {
-    let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("raw");
-    state_dir.join(format!("state/disks/disk-{}.{ext}", drive_id(drive)))
+fn link_path(state_dir: &Path, drive: &Drive) -> PathBuf {
+    MachineDir::new(state_dir).iris_disk_link(drive)
 }
 
 /// Link `base` at `link`: Iris writes beside the path it is given, link or not.
@@ -323,7 +323,7 @@ fn link_image(link: &Path, base: &Path) -> Result<()> {
 /// The path prefix of a raw drive's saved writes: its link in the machine, or an
 /// image that earlier versions wrote an overlay beside.
 fn raw_writes(machine: &Path, drive: &Drive, base: &Path) -> Result<PathBuf> {
-    let link = link_path(machine, drive, base);
+    let link = link_path(machine, drive);
     if !present(&beside(base, ".overlay"))? {
         return Ok(link);
     }
@@ -334,16 +334,16 @@ fn raw_writes(machine: &Path, drive: &Drive, base: &Path) -> Result<PathBuf> {
 }
 
 /// A separate iris program's diff of a CHD drive. The built-in engine keeps its own elsewhere.
-fn external_diff(machine: &Path, drive: &Drive, base: &Path) -> PathBuf {
-    beside(&link_path(machine, drive, base), ".diff.chd")
+fn external_diff(machine: &Path, drive: &Drive) -> PathBuf {
+    beside(&link_path(machine, drive), ".diff.chd")
 }
 
 /// Refuse changes in `state/disks` for this target that a start would leave out.
 fn refuse_unused_writes(machine: &Path, drive: &Drive, base: &Path, external: bool) -> Result<()> {
     let own = if !origami_machine::is_chd(base) {
-        Some(beside(&link_path(machine, drive, base), ".overlay"))
+        Some(beside(&link_path(machine, drive), ".overlay"))
     } else {
-        external.then(|| external_diff(machine, drive, base))
+        external.then(|| external_diff(machine, drive))
     };
     for writes in origami_machine::iris_disk_writes(machine, drive)? {
         if Some(&writes) != own.as_ref() {
@@ -374,9 +374,14 @@ fn raw_identity(link: &Path, base: &Path) -> Result<Option<(BaseIdentity, bool)>
     }
     let record = raw_record(link);
     if !present(&record.join("base.json"))? {
+        // An iris that ran before Origami kept a record left only the link.
+        let fold = match link.is_symlink() && link.canonicalize().ok() == base.canonicalize().ok() {
+            true => "put both in a new image with `origami drive fold`, or ",
+            false => "",
+        };
         return Err(format!(
-            "{} has no record of the image it belongs to, so it may not fit {}; use \
-             the iris program that wrote it, or move it away to start without it",
+            "{} has no record of the image it belongs to, so it may not fit {}; {fold}move it \
+             away to start without it",
             overlay.display(),
             base.display()
         )
@@ -445,7 +450,7 @@ pub(crate) fn external_disks(machine: &Path, file: &MachineFile) -> Result<Machi
                 )
                 .into());
             }
-            link_path(machine, drive, &base)
+            link_path(machine, drive)
         } else {
             let path = raw_writes(machine, drive, &base)?;
             if path != base {
@@ -503,12 +508,12 @@ pub(crate) fn disposable(
         if drive.overlay {
             refuse_unused_writes(machine, drive, &base, external)?;
         }
-        let link = link_path(scratch, drive, &base);
+        let link = link_path(scratch, drive);
         link_image(&link, &base)?;
         if origami_machine::is_chd(&base) {
             let diff = beside(&link, ".diff.chd");
             let mut saved = saved_diff(machine, drive, &base)?;
-            let own = external_diff(machine, drive, &base);
+            let own = external_diff(machine, drive);
             if external && drive.overlay && present(&own)? {
                 if let Some(other) = saved.replace(own.clone()) {
                     return Err(format!(
@@ -848,6 +853,25 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_with_the_same_id_on_the_second_bus_has_writes_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = overlaid(dir.path(), &["base.raw", "other.raw"]);
+        (file.drive[1].bus, file.drive[1].target) = (1, file.drive[0].target);
+        let disks = machine_disks(dir.path(), &file, false).unwrap();
+        let writes = [0, 1].map(|n| format!("{}.overlay", disks.file.drive[n].image));
+        assert_ne!(writes[0], writes[1]);
+        for path in &writes {
+            std::fs::write(path, b"raw writes").unwrap();
+        }
+        disks.attached().unwrap();
+        for (drive, own) in file.drive.iter().zip(&writes) {
+            let found = origami_machine::iris_disk_writes(dir.path(), drive).unwrap();
+            assert_eq!(found, [PathBuf::from(own)]);
+        }
+        assert!(machine_disks(dir.path(), &file, false).is_ok());
+    }
+
+    #[test]
     fn raw_writes_are_refused_for_another_image() {
         let dir = tempfile::tempdir().unwrap();
         let mut file = overlaid(dir.path(), &["base.raw"]);
@@ -916,8 +940,14 @@ mod tests {
         std::fs::create_dir(overlay.parent().unwrap()).unwrap();
         std::fs::write(&overlay, b"raw writes").unwrap();
         let scratch = tempfile::tempdir().unwrap();
-        assert!(machine_disks(dir.path(), &file, false).is_err());
+        let refused = || {
+            let error = machine_disks(dir.path(), &file, false).err().unwrap();
+            error.to_string()
+        };
+        assert!(!refused().contains("origami drive fold"));
         assert!(disposable_disks(scratch.path(), dir.path(), &file).is_err());
+        link_image(&overlay.with_extension(""), &dir.path().join("base.raw")).unwrap();
+        assert!(refused().contains("origami drive fold"));
         assert_eq!(std::fs::read(&overlay).unwrap(), b"raw writes");
     }
 

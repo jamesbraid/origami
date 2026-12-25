@@ -508,6 +508,104 @@ fn what_an_iris_of_the_users_own_wrote_is_folded_too() {
     assert_eq!(f.other_option().problems, []);
 }
 
+/// A machine with a raw disk, what an iris wrote to it and the record of the image.
+#[cfg(unix)]
+fn with_iris_writes() -> (Fixture, PathBuf) {
+    let f = fixture(|_| ());
+    fs::create_dir_all(f.dir.join("drives")).unwrap();
+    let image = f.dir.join("drives/disk.raw");
+    fs::write(&image, [b'B'; 2 * 512]).unwrap();
+    f.edit(|file| {
+        let mut drive = f.disk("drives/disk.raw");
+        drive.overlay = true;
+        file.drive.push(drive);
+    });
+    let writes = f.dir.join("state/disks/disk-1.raw.overlay");
+    let record = f.dir.join("state/disks/disk-1.raw.base");
+    fs::create_dir_all(&record).unwrap();
+    let base = origami_machine::protected_media::BaseIdentity::read(&image).unwrap();
+    let base = serde_json::to_vec(&base).unwrap();
+    fs::write(record.join("base.json"), base).unwrap();
+    fs::write(&writes, [b'N'; 2 * 512]).unwrap();
+    let list = [1u64, 1].map(u64::to_le_bytes).concat();
+    fs::write(writes.with_extension("overlay.dirty"), list).unwrap();
+    (f, writes)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fold_goes_by_the_record_of_the_image_iris_wrote_to() {
+    let (f, writes) = with_iris_writes();
+    let record = f.dir.join("state/disks/disk-1.raw.base");
+    let copy = |name: &str| {
+        let dir = f.root.path().join(name);
+        origami_core::clone_machine(&f.fake, &f.dir, &dir, true).unwrap();
+        dir
+    };
+    let fold_in = |dir: &PathBuf| {
+        let fold = origami_core::Change::FoldDrive("system".into());
+        origami_core::apply_change(&f.fake, dir, &fold)
+    };
+    let folded = |dir: &PathBuf| {
+        fold_in(dir).unwrap();
+        let file = read_machine(dir).unwrap();
+        fs::read(dir.join(&file.drive[0].image)).unwrap()
+    };
+    let both = [[b'B'; 512], [b'N'; 512]].concat();
+    assert!(folded(&copy("same")) == both);
+
+    // The drive has another image now, and a copy has no link to say so.
+    fs::write(f.dir.join("drives/other.raw"), [b'X'; 2 * 512]).unwrap();
+    f.edit(|file| file.drive[0].image = "drives/other.raw".into());
+    for dir in [&f.dir, &copy("other")] {
+        let error = fold_in(dir).unwrap_err().to_string();
+        assert!(error.contains("holds writes to"), "{error}");
+    }
+    // Nor does one that an iris wrote before Origami kept a record.
+    let kept = f.root.path().join("record");
+    fs::rename(&record, &kept).unwrap();
+    let error = fold_in(&copy("unknown")).unwrap_err().to_string();
+    assert!(error.contains("does not say which image"), "{error}");
+    assert!(writes.exists());
+
+    // A folded disk leaves no record of an image that may go.
+    fs::rename(&kept, &record).unwrap();
+    f.edit(|file| file.drive[0].image = "drives/disk.raw".into());
+    assert!(folded(&f.dir) == both);
+    assert!(!writes.exists() && !record.exists());
+    fs::remove_file(f.dir.join("drives/disk.raw")).unwrap();
+    copy("after");
+}
+
+/// A build without iris has no engine that reports them.
+#[cfg(unix)]
+#[test]
+fn iriss_writes_are_seen_where_no_engine_is_iris() {
+    let (f, _) = with_iris_writes();
+    let said = "An iris of your own (--iris) holds what the guest wrote";
+    let options = engine_options(&f.engines(), &f.dir, &[]).unwrap();
+    assert!(options[0].differences[0].message.starts_with(said));
+    assert!(options[1].problems[0].message.starts_with(said));
+}
+
+/// The image was renamed, with another extension.
+#[cfg(unix)]
+#[test]
+fn iriss_writes_are_seen_whatever_the_image_is_called() {
+    let (f, writes) = with_iris_writes();
+    let drives = f.dir.join("drives");
+    fs::rename(drives.join("disk.raw"), drives.join("disk.img")).unwrap();
+    f.edit(|file| file.drive[0].image = "drives/disk.img".into());
+    let said = "An iris of your own (--iris) holds what the guest wrote";
+    assert!(f.problem().1.starts_with(said));
+    let error = fold(&f).unwrap_err().to_string();
+    assert!(error.contains("disk.raw"), "{error}");
+    assert!(writes.exists());
+    // No iris puts them over a disk that has no overlay.
+    f.edit(|file| file.drive[0].overlay = false);
+    assert_eq!(f.other_option().problems, []);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_fold_refuses_writes_to_another_image() {

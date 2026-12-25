@@ -295,7 +295,12 @@ impl<'a> View<'a> {
         let mut others = self.engines.iter().filter(|other| other.info().id != id);
         let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty());
         let other = other.map(|other| engine_name(&other.info().id));
-        let theirs = || !external && !self.dir.external_iris_writes(drive).is_empty();
+        let theirs = || {
+            // No iris puts them over a disk without an overlay.
+            let used = drive.overlay && !external;
+            let built_in = self.engines.iter().any(|engine| engine.info().id == "iris");
+            used && !self.dir.external_iris_writes(drive, built_in).is_empty()
+        };
         let other = other.or_else(|| theirs().then(|| "An iris of your own (--iris)".into()))?;
         Some(format!(
             "{other} holds what the guest wrote to {} outside its image, where {name} would not \

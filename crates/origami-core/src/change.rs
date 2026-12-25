@@ -851,8 +851,8 @@ impl Staged<'_> {
         let drive = self.file.drive[index].clone();
         let own = self.engine.guest_writes(&dir, &drive);
         let mut held = own.clone();
-        let external = dir.external_iris_writes(&drive).into_iter();
-        held.extend(external.filter(|at| !own.contains(at)));
+        let iris = origami_machine::iris_disk_writes(self.dir, &drive)?.into_iter();
+        held.extend(iris.filter(|at| !own.contains(at)));
         let Some(at) = held.pop() else {
             let line = format!("{name} has nothing outside its image, {}", drive.image);
             self.report.result(line);

@@ -2,7 +2,9 @@
 //! new raw image, which every engine reads. The files it reads stay as they are.
 
 use disk_detect::image;
-use origami_machine::dir::MachineDir;
+use origami_machine::dir::{iris_disk_record, MachineDir};
+#[cfg(unix)]
+use origami_machine::protected_media::BaseIdentity;
 use origami_machine::{disk_format, Drive, Result};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -59,19 +61,53 @@ impl Held {
         };
         if named != self.drive.image {
             remove_if_there(&self.dir.resolve(&named))?;
-        } else if self.owned() && !self.links_to(&self.dir.resolve(&named)) {
+        } else if self.owned() && !self.are_over(&self.dir.resolve(&named))? {
             return Ok(true);
         }
         fs::remove_file(receipt)?;
         Ok(false)
     }
 
-    /// Whether an iris of the user's own was last given `image`. Its writes are then
-    /// newer than a fold into that image.
-    fn links_to(&self, image: &Path) -> bool {
-        let link = self.dir.iris_disk_link(&self.drive);
-        let same = |link: PathBuf| Some(link) == image.canonicalize().ok();
-        !self.at.is_dir() && link.is_symlink() && link.canonicalize().is_ok_and(same)
+    /// Whether iris last had `image` below the writes it keeps in the machine. They
+    /// are then newer than a fold into that image. Refused where the one it had is
+    /// gone: it may be `image`, in a folder that was renamed.
+    fn are_over(&self, image: &Path) -> Result<bool> {
+        if self.at.is_dir() {
+            return Ok(false);
+        }
+        let link = self.link();
+        let had = link.is_symlink().then(|| fs::read_link(link)).transpose()?;
+        #[cfg(unix)]
+        let had = self.recorded()?.map(|recorded| recorded.path).or(had);
+        let Some(had) = had else { return Ok(false) };
+        let Ok(had) = had.canonicalize() else {
+            return Err(format!(
+                "{} holds writes to {}, which is not there now, so they may be newer than {}; \
+                 put that image back, or move the writes away to do without them",
+                self.at.display(),
+                had.display(),
+                image.display()
+            )
+            .into());
+        };
+        Ok(Some(had) == image.canonicalize().ok())
+    }
+
+    /// The path iris was given for the image, beside which it writes.
+    fn link(&self) -> PathBuf {
+        let name = self.at.to_string_lossy();
+        let link = name.strip_suffix(".overlay");
+        let link = link.or_else(|| name.strip_suffix(".diff.chd"));
+        PathBuf::from(link.unwrap_or(&name))
+    }
+
+    /// Which image the writes iris keeps in the machine belong to.
+    #[cfg(unix)]
+    fn recorded(&self) -> Result<Option<BaseIdentity>> {
+        match fs::read(iris_disk_record(&self.link())) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            read => Ok(Some(serde_json::from_slice(&read?)?)),
+        }
     }
 
     /// Write the new image and return its path in the machine's folder.
@@ -127,8 +163,12 @@ impl Held {
                 let mut listed = self.at.clone().into_os_string();
                 listed.push(".dirty");
                 remove_if_there(Path::new(&listed))?;
-                remove_if_there(&self.at)?;
-                remove_if_there(&self.dir.iris_disk_link(&self.drive))?;
+                let record = iris_disk_record(&self.link());
+                match fs::remove_dir_all(record.parent().expect("a file in a folder")) {
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                    _ => remove_if_there(&self.at)?,
+                }
+                remove_if_there(&self.link())?;
             }
             return self.forget();
         }
@@ -167,14 +207,9 @@ impl Held {
         if at.is_dir() {
             return self.overlay(base);
         }
-        // Where iris was given a copy, there is nothing to compare.
-        let link = self.dir.iris_disk_link(&self.drive);
-        if self.owned() && link.is_symlink() {
-            let image = fs::read_link(link)?;
-            if image.canonicalize().ok() != Some(base.canonicalize()?) {
-                let (at, image, base) = (at.display(), image.display(), base.display());
-                return Err(format!("{at} holds writes to {image}, not to {base}").into());
-            }
+        let is_chd = at.extension().is_some_and(|e| e == "chd");
+        if self.owned() {
+            self.check_owned(base, is_chd)?;
         }
         let mut unfinished = [".folding", ".new"].iter().map(|suffix| {
             let mut path = at.clone().into_os_string();
@@ -188,7 +223,7 @@ impl Held {
             )
             .into());
         }
-        if at.extension().is_some_and(|e| e == "chd") {
+        if is_chd {
             return Ok(Source::Chd(at.clone()));
         }
         if disk_format(base) != "raw" {
@@ -197,9 +232,46 @@ impl Held {
         Ok(Source::Sectors(at.clone()))
     }
 
+    /// Refuse writes in the machine that belong to another image than `base`.
+    fn check_owned(&self, base: &Path, is_chd: bool) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(recorded) = self.recorded()? {
+            return self.check_identity(&recorded, base);
+        }
+        let (link, at) = (self.link(), self.at.display());
+        if link.is_symlink() {
+            // Of an iris that ran before Origami kept a record.
+            let image = fs::read_link(link)?;
+            if image.canonicalize().ok() == Some(base.canonicalize()?) {
+                return Ok(());
+            }
+            let (image, base) = (image.display(), base.display());
+            return Err(format!("{at} holds writes to {image}, not to {base}").into());
+        }
+        // A CHD names its parent, and where there are no links iris was given a copy.
+        if is_chd || cfg!(not(unix)) {
+            return Ok(());
+        }
+        let base = base.display();
+        Err(format!("{at} does not say which image it belongs to, so it may not fit {base}").into())
+    }
+
+    #[cfg(unix)]
+    fn check_identity(&self, identity: &BaseIdentity, base: &Path) -> Result<()> {
+        if identity.matches(base)? {
+            return Ok(());
+        }
+        Err(format!(
+            "{} holds writes to {} as it was when they were made, not to {}",
+            self.at.display(),
+            identity.path.display(),
+            base.display()
+        )
+        .into())
+    }
+
     #[cfg(unix)]
     fn overlay(&self, base: &Path) -> Result<Source> {
-        use origami_machine::protected_media::BaseIdentity;
         let at = &self.at;
         if at
             .file_name()
@@ -212,15 +284,7 @@ impl Held {
             .into());
         }
         let identity: BaseIdentity = serde_json::from_slice(&fs::read(at.join("base.json"))?)?;
-        if !identity.matches(base)? {
-            return Err(format!(
-                "{} holds writes to {} as it was when they were made, not to {}",
-                at.display(),
-                identity.path.display(),
-                base.display()
-            )
-            .into());
-        }
+        self.check_identity(&identity, base)?;
         let (qcow2, diff) = (at.join("disk.qcow2"), at.join("diff.chd"));
         match (qcow2.exists(), diff.exists()) {
             (true, false) => {
@@ -487,6 +551,39 @@ mod tests {
         std::os::unix::fs::symlink(drives.join("new.raw"), &link).unwrap();
         assert!(!held.finished().unwrap());
         assert!(drives.join("new.raw").exists() && !held.receipt().exists());
+    }
+
+    /// The first fold was cut short, iris ran again and the folder was renamed.
+    #[cfg(unix)]
+    #[test]
+    fn writes_to_an_image_that_is_gone_are_kept_after_a_fold() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("old");
+        fs::create_dir_all(old.join("drives")).unwrap();
+        fs::write(old.join("drives/.fold-0-1.folded"), "drives/new.raw").unwrap();
+        fs::write(old.join("drives/new.raw"), [b'B'; 512]).unwrap();
+        let link = old.join("state/disks/disk-1.raw");
+        let record = iris_disk_record(&link);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(link.with_extension("raw.overlay"), [b'N'; 512]).unwrap();
+        std::os::unix::fs::symlink(old.join("drives/new.raw"), &link).unwrap();
+        let image = BaseIdentity::read(&link).unwrap();
+        fs::write(&record, serde_json::to_vec(&image).unwrap()).unwrap();
+
+        let dir = root.path().join("renamed");
+        fs::rename(&old, &dir).unwrap();
+        let drive = serde_json::json!({
+            "name": "disk", "type": "disk", "image": "drives/new.raw", "bus": 0, "target": 1,
+        });
+        let drive: Drive = serde_json::from_value(drive).unwrap();
+        let at = dir.join("state/disks/disk-1.raw.overlay");
+        let held = Held::take(MachineDir::new(&dir), drive, at).unwrap();
+        for _ in ["record", "link"] {
+            let error = held.finished().unwrap_err().to_string();
+            assert!(error.contains("which is not there now"), "{error}");
+            let _ = fs::remove_file(dir.join("state/disks/disk-1.raw.base/base.json"));
+        }
+        assert!(held.receipt().exists());
     }
 
     #[test]

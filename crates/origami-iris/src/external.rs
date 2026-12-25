@@ -407,9 +407,9 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
             if drive.kind == "disk" && drive.overlay {
                 if let Some(saved) = qemu_writes(inp.dir, drive)? {
                     return Err(format!(
-                        "external iris cannot read what QEMU saved for {} in {}; run this \
-                         machine with QEMU, or convert that file to a raw image with qemu-img \
-                         and attach the copy to another machine without --overlay",
+                        "external iris cannot read what QEMU saved for {0} in {1}; run this \
+                         machine with QEMU, or put it in a new image that both read with \
+                         `origami drive fold {0}`",
                         drive.name,
                         saved.display()
                     )
@@ -1517,14 +1517,29 @@ mod tests {
         let path = config["scsi"]["1"]["path"].as_str().unwrap();
         let engine = crate::IrisEngine::new("origami");
         let (dir, drive) = (MachineDir::new(root.path()), &file.drive[0]);
-        let writes = || dir.external_iris_writes(drive);
-        assert_eq!(writes(), Vec::<PathBuf>::new());
+        assert_eq!(engine.guest_writes(&dir, drive), Vec::<PathBuf>::new());
         let overlay = format!("{path}.overlay");
         let mut disk = iris::cow_disk::CowDisk::new(path, &overlay).unwrap();
         disk.write_sectors(1, &[7; 512]).unwrap();
         disk.flush().unwrap();
-        assert_eq!(writes(), [PathBuf::from(overlay)]);
-        // The iris built into Origami does not read them.
+        // The iris built into Origami reads them too, so a move leaves nothing behind.
+        assert_eq!(engine.guest_writes(&dir, drive), [PathBuf::from(&overlay)]);
+        assert_eq!(dir.external_iris_writes(drive, true), Vec::<PathBuf>::new());
+        let disks = crate::overlay::machine_disks(root.path(), &file, false).unwrap();
+        assert_eq!(format!("{}.overlay", disks.file.drive[0].image), overlay);
+
+        // Nor does it take those with no record, or a CHD's.
+        fs::remove_dir_all(format!("{path}.base")).unwrap();
         assert_eq!(engine.guest_writes(&dir, drive), Vec::<PathBuf>::new());
+        assert_eq!(
+            dir.external_iris_writes(drive, true),
+            [PathBuf::from(overlay)]
+        );
+        let mut chd = drive.clone();
+        chd.image = root.path().join("disk.chd").display().to_string();
+        let diff = root.path().join("state/disks/disk-1.chd.diff.chd");
+        fs::write(&diff, b"diff").unwrap();
+        assert!(dir.external_iris_writes(&chd, true).contains(&diff));
+        assert_eq!(engine.guest_writes(&dir, &chd), Vec::<PathBuf>::new());
     }
 }

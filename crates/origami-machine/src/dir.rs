@@ -51,10 +51,21 @@ impl MachineDir {
         overlays.chain(beside).filter(|path| there(path)).collect()
     }
 
-    /// Where the iris built into Origami holds guest writes to `drive`: beside its
-    /// image, or in the machine's state where it runs on private sockets.
+    /// Where the iris built into Origami looks for guest writes to `drive`: beside
+    /// its image, or in the machine's state.
     pub fn linked_iris_writes(&self, drive: &Drive) -> Vec<PathBuf> {
-        self.guest_writes("iris-overlays", &[".diff.chd", ".overlay"], drive)
+        let mut writes = self.guest_writes("iris-overlays", &[".diff.chd", ".overlay"], drive);
+        writes.extend(self.shared_iris_writes(drive));
+        writes
+    }
+
+    /// The writes to a raw image, which every iris keeps in one file once it has a
+    /// record of the image they belong to.
+    fn shared_iris_writes(&self, drive: &Drive) -> Option<PathBuf> {
+        let link = self.iris_disk_link(drive);
+        let writes = with_suffix(&link, ".overlay");
+        let known = there(&iris_disk_record(&link)) && there(&writes);
+        (drive.overlay && known && !crate::is_chd(&link)).then_some(writes)
     }
 
     /// The link through which an iris of the user's own gets an overlay disk, so
@@ -67,12 +78,20 @@ impl MachineDir {
         disks.join(format!("disk-{number}.{extension}"))
     }
 
-    /// Where such an iris holds guest writes to `drive`.
-    pub fn external_iris_writes(&self, drive: &Drive) -> Vec<PathBuf> {
-        let link = self.iris_disk_link(drive);
-        let files = [".diff.chd", ".overlay"].map(|suffix| with_suffix(&link, suffix));
-        files.into_iter().filter(|path| there(path)).collect()
+    /// Where such an iris holds guest writes to `drive`, whatever image the drive had
+    /// then. Leaves out what an iris that is `built_in` reads and reports itself.
+    pub fn external_iris_writes(&self, drive: &Drive, built_in: bool) -> Vec<PathBuf> {
+        let disks = || vec![self.state().join("disks")];
+        let mut writes = crate::iris_disk_writes(self.path(), drive).unwrap_or_else(|_| disks());
+        let shared = built_in.then(|| self.shared_iris_writes(drive)).flatten();
+        writes.retain(|path| Some(path) != shared.as_ref());
+        writes
     }
+}
+
+/// Where the image that iris's writes beside `link` belong to is recorded.
+pub fn iris_disk_record(link: &Path) -> PathBuf {
+    with_suffix(link, ".base").join("base.json")
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
