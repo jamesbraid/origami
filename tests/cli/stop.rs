@@ -176,6 +176,14 @@ fn force_stop_will_not_guess_at_a_record_that_does_not_name_qemu() {
 
 /// A running machine whose guest plays `script`.
 fn running(root: &std::path::Path, script: &str) -> (std::path::PathBuf, Running) {
+    running_with(root, script, &[])
+}
+
+fn running_with(
+    root: &std::path::Path,
+    script: &str,
+    extra: &[&str],
+) -> (std::path::PathBuf, Running) {
     let machine = create(root, "machine", "origin200-1", &[]);
     let guest = root.join("guest.txt");
     std::fs::write(&guest, script).unwrap();
@@ -184,6 +192,7 @@ fn running(root: &std::path::Path, script: &str) -> (std::path::PathBuf, Running
         .env("ORIGAMI_FAKE", format!("guest-file={}", guest.display()))
         .args(["run", "-d", "--display", "none", "-m"])
         .arg(&machine)
+        .args(extra)
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -249,5 +258,21 @@ fn a_guest_that_cannot_be_halted_is_left_running() {
             "{case}: {said}"
         );
         assert!(control::is_locked(&machine).unwrap(), "{case}");
+    }
+}
+
+/// A disposable run's exit note is deleted with its directory.
+#[test]
+fn halt_of_a_disposable_machine_tells_a_power_off_from_a_crash() {
+    for (end, clean) in [("poweroff", true), ("crash", false)] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let script = format!("{SHELL}shell IRIX64\nin halt -p\\r\nwait 500\n{end}\n");
+        let (machine, _guard) = running_with(root, &script, &["--ephemeral"]);
+        let (halted, said) = halt(root, &machine, &[]);
+        assert_eq!(halted, clean, "{end}: {said}");
+        if !clean {
+            assert!(said.contains("not by the guest powering off"), "{said}");
+        }
     }
 }

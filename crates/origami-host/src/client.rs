@@ -1099,6 +1099,13 @@ pub fn halt(dir: &Path, timeout: Duration) -> Result<()> {
     if !os["stdout"].as_str().unwrap_or("").starts_with("IRIX") {
         return Err(left_running("cannot halt the guest: it is not IRIX".into()).into());
     }
+    // A disposable run deletes its exit note with its directory, so the runner is
+    // asked to hand it over. The pattern never matches: the wait ends with the machine.
+    let waiter = {
+        let dir = dir.to_owned();
+        let patience = ms.saturating_add(600_000);
+        thread::spawn(move || serial_wait_line(&dir, "", "\0halt\0", patience, None))
+    };
     // Typed, not run: a `guest exec` that times out sends Ctrl-C into the shutdown.
     serial_send(dir, "halt -p\r").map_err(|e| left_running(e.to_string()))?;
     while is_locked(dir)? {
@@ -1111,7 +1118,14 @@ pub fn halt(dir: &Path, timeout: Duration) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    match origami_machine::control::read_exit(dir) {
+    let exit = read_exit(dir).or_else(|| match waiter.join().ok()?.err()?.downcast() {
+        Ok(failure) => match *failure {
+            WaitFailure::Ended(exit) => exit,
+            WaitFailure::TimedOut => None,
+        },
+        Err(_) => None,
+    });
+    match exit {
         Some(exit) if exit.code == Some(0) && exit.requested.is_none() => Ok(()),
         _ => Err("the machine ended, but not by the guest powering off; see `origami logs`".into()),
     }

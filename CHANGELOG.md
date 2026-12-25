@@ -11,6 +11,7 @@ New:
   used to exit 1.
 - `origami stop --halt` halts IRIX, waits for the machine to power off and
   exits 0. Plain `stop` does not halt the guest and can lose recent writes.
+  On an `--ephemeral` machine a clean halt is reported as one.
 - O2: guest time follows your computer's clock. It ran two to four times
   fast. It can still fall behind while your computer is too busy to keep up.
   A machine made with an earlier version keeps its old clock setting, so set

@@ -64,7 +64,8 @@
 //! - `shell OS`: the guest is a shell of that `uname -s` which answers what
 //!   `origami guest exec` sends it, until it is sent `halt -p`;
 //! - `close`: the guest closes the console;
-//! - `poweroff`: the guest powers the machine off, which ends this program.
+//! - `poweroff`: the guest powers the machine off, which ends this program;
+//! - `crash`: QEMU dies with status 70.
 //!
 //! When the script ends the console stays open and discards input, as a
 //! running guest's does.
@@ -514,7 +515,7 @@ fn foreground(switches: &Switches) -> Result<(), String> {
                 let _ = sink.write_all(&text);
                 let _ = sink.flush();
             }
-            Step::Close | Step::Poweroff => break,
+            Step::Close | Step::Poweroff | Step::Crash => break,
             Step::In(_) | Step::Wait(_) | Step::Until(_) | Step::Shell(_) => {}
         }
     }
@@ -834,6 +835,7 @@ enum Step {
     Until(PathBuf),
     Close,
     Poweroff,
+    Crash,
     Shell(String),
 }
 
@@ -903,6 +905,7 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
             "until" => Step::Until(text.into()),
             "close" => Step::Close,
             "poweroff" => Step::Poweroff,
+            "crash" => Step::Crash,
             "shell" => Step::Shell(text.to_owned()),
             other => return Err(at(format!("unknown directive {other}"))),
         });
@@ -964,6 +967,7 @@ fn play(mut stream: Sock, script: &str, log: &Log) {
                 log.line("powered off by the guest");
                 std::process::exit(0);
             }
+            Step::Crash => std::process::exit(70),
             Step::Shell(os) => loop {
                 let Some(at) = find(&pending, b"\r") else {
                     if !read(&mut stream, &mut pending) {
