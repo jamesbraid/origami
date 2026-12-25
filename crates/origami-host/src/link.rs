@@ -6,12 +6,13 @@
 //! guest that has not been looked at yet has nothing to lose: QEMU writes
 //! every byte to `logs/serial.log` whether or not anyone is connected, and
 //! the link feeds what the log gained meanwhile into the ring before it
-//! starts reading live.
+//! starts reading live. iris writes no log, so for it the runner connects at
+//! once and the link writes the log.
 
 use crate::broker::{run_producer, InputSink, RingWriter};
 use origami_protocol::Stream;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -36,6 +37,8 @@ struct Inner {
     writer: Option<RingWriter>,
     stream: Option<Stream>,
     socket: Option<PathBuf>,
+    /// Write the console's output to the log, for an engine that does not.
+    keep_log: bool,
 }
 
 impl Link {
@@ -84,6 +87,7 @@ impl Link {
                 writer: None,
                 stream: None,
                 socket: None,
+                keep_log: false,
             }),
         });
         (link, tail)
@@ -111,6 +115,11 @@ impl Link {
 
     pub fn set_socket(&self, path: PathBuf) {
         self.lock().socket = Some(path);
+    }
+
+    /// Write the log here. Call before the first connection.
+    pub fn keep_log(&self) {
+        self.lock().keep_log = true;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -161,7 +170,21 @@ impl Link {
             let _ = fs::write(path, b"");
         }
         g.stream = Some(stream);
+        let log = g.keep_log.then(|| {
+            if let Some(dir) = self.log.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::File::options()
+                .append(true)
+                .create(true)
+                .open(&self.log)
+        });
         drop(g);
+        let log = log.transpose().unwrap_or_else(|e| {
+            eprintln!("origami: cannot write {}: {e}", self.log.display());
+            None
+        });
+        let reader = Logged { reader, log };
         thread::Builder::new()
             .name("console-producer".into())
             .spawn(move || {
@@ -185,6 +208,23 @@ impl Link {
             None => return Err(io::Error::other("the console is not connected")),
         };
         stream.write_input(data, timeout)
+    }
+}
+
+/// A console stream that copies what it reads to the serial log.
+struct Logged<R> {
+    reader: R,
+    log: Option<fs::File>,
+}
+
+impl<R: Read> Read for Logged<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        if let Some(log) = &mut self.log {
+            // A full disk must not stop the console.
+            let _ = log.write_all(&buf[..n]);
+        }
+        Ok(n)
     }
 }
 
@@ -232,7 +272,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_unix_console_carries_input_and_output() {
-        use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("state")).unwrap();
         let path = dir.path().join("serial.sock");
@@ -241,6 +280,7 @@ mod tests {
         link.set_socket(path);
         let (writer, ring) = crate::broker::ring::new(1024);
         link.set_writer(writer);
+        link.keep_log();
         link.ensure().unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         link.write(b"input", Duration::from_secs(1)).unwrap();
@@ -253,6 +293,7 @@ mod tests {
         let got = reader.read_wait(&mut out, Some(Duration::from_secs(1)));
         assert_eq!(got.n, 6);
         assert_eq!(&out, b"output");
+        assert_eq!(fs::read(link.log_path()).unwrap(), b"output");
     }
 
     #[test]

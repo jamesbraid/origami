@@ -26,6 +26,8 @@ New:
 - `--icount N` is refused when the machine does not list that shift.
 
 Fixes:
+- `origami logs --stream serial` works on machines that run on iris. No serial
+  log was written for them.
 - On an external iris, `debug mem --physical` no longer returns zeros,
   `debug regs` prints the registers and refuses a processor it cannot reach,
   and `debug raw` fails for a command iris does not know.

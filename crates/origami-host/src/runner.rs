@@ -115,8 +115,8 @@ pub struct Hosted {
     pub pcap: Option<origami_protocol::PcapSource>,
     /// Removable drives, by guest name.
     pub removable: Vec<String>,
-    /// Connect the console line at once, for an engine that keeps no log of
-    /// the output a late client would miss.
+    /// Connect the console lines at once and log their output, for an engine
+    /// that keeps no log itself.
     pub connect_console: bool,
     /// Held until the machine exits: the machine lock, the share switch.
     pub keep: Box<dyn std::any::Any + Send>,
@@ -494,6 +494,7 @@ fn host_impl(
             link: x_link,
         });
     }
+    let lines: Vec<_> = line_specs.iter().map(|line| line.link.clone()).collect();
     let host = Host::with_lines(
         hosted.engine,
         dir,
@@ -639,7 +640,10 @@ fn host_impl(
     let counting =
         events.and_then(|events| crate::resets::Watch::start(state_dir, events, rec.clone()));
     if hosted.connect_console {
-        let _ = link.ensure();
+        for line in &lines {
+            line.keep_log();
+            let _ = line.ensure();
+        }
     }
     let terminal = foreground
         .then(|| crate::tty::attach(&broker, &link))
