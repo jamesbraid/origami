@@ -261,6 +261,15 @@ fn validate_reports_the_verdict_as_a_result_line() {
     let result: Vec<_> = report.of(Kind::Result).collect();
     assert_eq!(result.len(), 1);
     assert!(result[0].starts_with("valid: fake (1 CPU"), "{result:?}");
+    // What the engine would refuse to run is not valid.
+    let image = f.image.with_extension("qcow2");
+    fs::copy(&f.image, &image).unwrap();
+    apply_change(&f.engine, &f.dir, &attach(&f.image, 2)).unwrap();
+    let mut file = origami_machine::read_machine(&f.dir).unwrap();
+    file.drive[0].image = image.to_str().unwrap().into();
+    origami_machine::write_machine(&f.dir, &file).unwrap();
+    let error = validate(&f.engine, &f.dir).unwrap_err().to_string();
+    assert!(error.contains("cannot read the qcow2 image"), "{error}");
 }
 
 #[test]

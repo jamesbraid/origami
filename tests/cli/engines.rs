@@ -161,12 +161,11 @@ fn a_qemu_octane2_runs_on_iris_and_keeps_its_clock() {
     assert!((ahead - 100_000_000).abs() < 60, "{ahead}");
 }
 
-#[cfg(feature = "iris")]
 #[test]
 fn a_machine_with_a_device_on_a_serial_line_opens_and_moves_but_does_not_run() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    let dir = on_iris(root);
+    let dir = support::create(root, "machine", "octane2-vpro", &["--graphics", "none"]);
     let path = dir.to_str().unwrap();
     let mut file = read_machine(&dir).unwrap();
     file.peripheral = vec![origami_machine::peripherals::Peripheral {
@@ -174,6 +173,9 @@ fn a_machine_with_a_device_on_a_serial_line_opens_and_moves_but_does_not_run() {
         devices: vec!["sony-deck".into()],
         options: Default::default(),
     }];
+    if cfg!(feature = "iris") {
+        file.engine.switch("iris");
+    }
     write_machine(&dir, &file).unwrap();
     ok(root, &["config", "set", "-m", path, "--engine", "qemu"]);
     ok(root, &["info", "-m", path]);
@@ -185,6 +187,17 @@ fn a_machine_with_a_device_on_a_serial_line_opens_and_moves_but_does_not_run() {
         let error = fail(root, command);
         assert!(error.contains("sony-deck on serial line ioc3_b"), "{error}");
     }
+
+    let start = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "origami_machine", "arguments": {"action": "start", "machine": path}},
+    });
+    let requests = root.join("requests");
+    std::fs::write(&requests, format!("{start}\n")).unwrap();
+    let mut mcp = support::origami(root);
+    mcp.arg("mcp").stdin(std::fs::File::open(requests).unwrap());
+    let said = String::from_utf8(mcp.output().unwrap().stdout).unwrap();
+    assert!(said.contains("sony-deck on serial line ioc3_b"), "{said}");
 }
 
 #[test]

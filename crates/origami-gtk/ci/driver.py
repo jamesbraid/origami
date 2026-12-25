@@ -1428,6 +1428,7 @@ def engines():
         check("moving with changes kept apart from a disk asks first", "Iris" in json.dumps(asked), asked)
         shot("engines-fold")
         a.req("activate alert.dialog 1")
+        a.wait("the alert to go", lambda: not a.req("alert").get("found"), 10, 0.2)
         a.wait("the copy", lambda: a.req("widget settings.fold.cancel").get("found"), 30, 0.2)
         a.req("invoke app.quit")
         asked = a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
