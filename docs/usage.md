@@ -386,7 +386,7 @@ serial line A.
 ## The Indigo and the Magnum
 
 ```sh
-origami create my-indigo --product indigo --prom ip20prom.bin --graphics elan
+origami create my-indigo --product indigo --prom ip20prom.bin
 origami create my-r3000 --product indigo --processor r3000a-33-0m --prom ip12prom.bin
 origami create my-magnum --product magnum --prom ntprom.raw
 ```
@@ -397,8 +397,11 @@ directory, records its SHA-256 in `machine.toml`, and `origami config validate`
 refuses a copy that has changed. `origami config upgrade --prom FILE` puts back
 one that is lost.
 
-An Indigo gets Entry graphics (LG1) unless you choose another board or `none`. Its
-NVRAM keeps the Ethernet address it first started with, and QEMU refuses to start it
+An Indigo gets Entry graphics (LG1), the only board known to work as far as the IRIX
+login. `--graphics` takes others: with XS24 the picture in Origami's window freezes
+once X starts, and a disk installed for Entry shows a black screen.
+
+Its NVRAM keeps the Ethernet address it first started with, and QEMU refuses to start it
 with another. The MIPS Magnum R4000 runs Windows NT, and its display is on the
 board. It needs `qemu-system-mips64el` beside `qemu-system-mips64`. QEMU
 sgi-origami 11.1.90-18 comes without it, and `create` then says so.
