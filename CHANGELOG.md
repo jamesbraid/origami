@@ -16,12 +16,12 @@ New:
   --module 001c10=c-brick:4 ...` takes the bricks, node boards and cables, and
   `origami config modules` changes those of a stopped machine. In the app they are
   under Modules in the machine's settings. This needs a newer QEMU than
-  sgi-origami 11.1.90-18.
+  sgi-origami 11.1.90-19.
 - `origami info` says whether SGI sold the machine as it is.
 - **The Indigo and the MIPS Magnum.** `origami create DIR --product indigo --prom
   FILE` makes an R4000 or R3000 Indigo with Entry graphics, and `--product magnum`
   a Magnum for Windows NT. You supply the PROM. The Magnum needs a QEMU that comes with
-  `qemu-system-mips64el`, which sgi-origami 11.1.90-18 does not.
+  `qemu-system-mips64el`, which sgi-origami 11.1.90-19 does not.
 - `origami drive fold` puts what a guest wrote to an `--overlay` disk in a new
   image that both engines read, so that machine can change engine too. In the app,
   Copy the disks and move… does both, and Copy the disks… brings what an iris of
@@ -68,7 +68,7 @@ Changed:
   GIGAchannel, lists its modules, and names its serial lines and the files in
   `state/` by them: `0/ioc3_b`. An upgrade renames both.
 - The node boards of an Origin 3900 with 12 or more Cx-bricks are numbered in brick
-  order. sgi-origami 11.1.90-18 and older count brick 10 before brick 2. An upgrade
+  order. sgi-origami 11.1.90-19 and older count brick 10 before brick 2. An upgrade
   renames the flash files and `l1_nodeN` lines so that each brick keeps its own.
 - `[qemu] extra-args` moves to `[engines.qemu] extra-args` in `host.toml`, and
   each engine's options in `[engine.private]` move to `[engines.ID]` there.
@@ -193,7 +193,7 @@ Fixed:
   starts from them. For a raw image, `screen shot` and changing a CD do not
   work on those runs.
 
-This release comes with QEMU sgi-origami 11.1.90-18.
+This release comes with QEMU sgi-origami 11.1.90-19.
 
 ## 0.8.1 - 2026-12-23
 
