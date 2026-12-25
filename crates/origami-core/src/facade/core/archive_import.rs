@@ -110,7 +110,7 @@ impl Core {
                             format!("The archive's machine last ran on {from}, which cannot run it here."),
                         ));
                     }
-                    if has_overlays(&stage, &file)? {
+                    if has_overlays(&stage)? {
                         return Err(CoreError::new(
                             ErrorKind::Unsupported,
                             "The archive holds disk changes, and does not say which engine reads \
@@ -192,28 +192,23 @@ fn reject_overlay_state(root: &Path) -> CoreResult<()> {
 
 /// Whether any engine holds guest writes outside the images: in its own
 /// folder, or in a file beside one or beside the link an external iris gets.
-fn has_overlays(root: &Path, file: &MachineFile) -> std::io::Result<bool> {
-    let dir = MachineDir::new(root);
-    if file
-        .drive
-        .iter()
-        .any(|drive| !dir.external_iris_writes(drive).is_empty())
-    {
-        return Ok(true);
-    }
+fn has_overlays(root: &Path) -> std::io::Result<bool> {
     let folders = ["state/overlays", "state/iris-overlays"];
     if folders.iter().any(|name| root.join(name).exists()) {
         return Ok(true);
     }
-    let drives = match fs::read_dir(root.join("drives")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        drives => drives?,
-    };
-    for entry in drives {
-        let name = entry?.file_name();
-        let name = name.to_string_lossy();
-        if name.ends_with(".diff.chd") || name.ends_with(".overlay") {
-            return Ok(true);
+    // By suffix: such an archive may not say which image a drive has.
+    for folder in ["drives", "state/disks"] {
+        let files = match fs::read_dir(root.join(folder)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            files => files?,
+        };
+        for entry in files {
+            let name = entry?.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".diff.chd") || name.ends_with(".overlay") {
+                return Ok(true);
+            }
         }
     }
     Ok(false)

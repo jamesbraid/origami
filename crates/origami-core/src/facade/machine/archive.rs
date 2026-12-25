@@ -1019,7 +1019,12 @@ mod tests {
         let host = "format = 1\n[[drive]]\nname = \"system\"\nimage = \"drives/disk.raw\"\n";
         fs::write(exported.join("host.toml"), host).unwrap();
         fs::create_dir_all(exported.join("state/disks")).unwrap();
-        for writes in ["drives/disk.raw.diff.chd", "state/disks/disk-1.raw.overlay"] {
+        for writes in [
+            "drives/disk.raw.diff.chd",
+            "state/disks/disk-1.raw.overlay",
+            "state/disks/disk-1.img.overlay",
+            "state/disks/disk-1.chd.diff.chd",
+        ] {
             let writes = exported.join(writes);
             fs::write(&writes, b"writes").unwrap();
             refused("Writes");
