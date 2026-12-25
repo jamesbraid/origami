@@ -22,6 +22,8 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var modules: OrigamiModulePane?
     /// Where the startup messages show, as the core words it: Screen or Console.
     @Published private(set) var startup: String?
+    /// A disk is being copied, from the request on: the first progress comes later.
+    @Published private(set) var copying = false
     /// The copy's progress, while one runs.
     @Published private(set) var progress: (fraction: Double, text: String)?
     /// Advice the last edit returned, such as the lease to clear after a network move.
@@ -71,7 +73,7 @@ final class SettingsModel: ObservableObject {
     func addDisk(_ choice: ImageChoice, target: OrigamiScsiAddress, done: @escaping @MainActor (Bool) -> Void) {
         guard !working, let path = choice.path else { return }
         if locked { error = ui(.powerOffToChangeHardwareSettings); return }
-        working = true
+        (working, copying) = (true, true)
         let (copy, overlay) = (choice.copy, choice.overlay)
         let host = machine.coreHost, key = machine.record.key
         DispatchQueue.global(qos: .userInitiated).async {
@@ -85,7 +87,7 @@ final class SettingsModel: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.ticker?.invalidate(); self.progress = nil; self.operation = nil
-                    self.working = false
+                    (self.working, self.copying) = (false, false)
                     if let failure { self.error = failure; done(false); return }
                     if let settings { self.settings = settings; self.error = nil; self.readRows() }
                     done(true)
@@ -212,7 +214,7 @@ final class SettingsModel: ObservableObject {
     func foldAndMove(_ engine: String, drives: [String]) {
         guard !working else { return }
         if locked { error = ui(.powerOffToChangeHardwareSettings); return }
-        working = true
+        (working, copying) = (true, true)
         let host = machine.coreHost, key = machine.record.key
         DispatchQueue.global(qos: .userInitiated).async {
             var failure: String?
@@ -226,7 +228,7 @@ final class SettingsModel: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.ticker?.invalidate(); self.progress = nil; self.operation = nil
-                    self.working = false
+                    (self.working, self.copying) = (false, false)
                     self.error = failure
                     if let settings { self.settings = settings }
                     self.readRows()

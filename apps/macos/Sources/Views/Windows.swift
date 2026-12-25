@@ -147,12 +147,12 @@ struct MachineSettings: View {
                     Button(ui(.powerOff)) { dismiss(); app.invoke(.powerOff) }.controlSize(.small)
                 }
                 Spacer()
-                Button(ui(.done)) { dismiss() }.keyboardShortcut(.defaultAction).disabled(edit.progress != nil)
+                Button(ui(.done)) { dismiss() }.keyboardShortcut(.defaultAction).disabled(edit.copying)
             }.padding(10)
         }
         .frame(width: 700, height: Self.height)
         // Closing it would lose the copy's progress and its Cancel.
-        .interactiveDismissDisabled(edit.progress != nil)
+        .interactiveDismissDisabled(edit.copying)
         .onAppear { edit.load() }
         .sheet(item: $edit.draft) { _ in ShareNameSheet(edit: edit) }
         .sheet(item: $module) { ModuleSheet(kinds: edit.modules?.kinds ?? [], edit: edit, draft: $0) }
