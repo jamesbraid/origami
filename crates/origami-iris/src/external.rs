@@ -1111,6 +1111,31 @@ mod tests {
         })
     }
 
+    /// iris would run the first module and leave out the files of the others.
+    #[test]
+    fn an_origin_2000_runs_with_one_module_wherever_it_is_and_not_with_two() {
+        let file = |modules: &[u32]| {
+            let mut text = "format = 6\nproduct = \"origin2000-rack\"\n\
+                 memory_per_node = \"256MiB\"\n"
+                .to_owned();
+            for at in modules {
+                text +=
+                    &format!("[[module]]\nat = \"{at}\"\ntype = \"origin2000\"\nnodes = [1, 1]\n");
+            }
+            MachineFile::parse(&text).unwrap()
+        };
+        for iris in [Iris::External, Iris::Linked] {
+            let build = |modules| describe::description(iris).build(&file(modules).machine);
+            let error = build(&[1, 2]).unwrap_err().to_string();
+            assert!(error.contains("from one module alone"), "{error}");
+            let stores = build(&[2]).unwrap().stores;
+            let files: Vec<_> = stores.iter().map(|store| store.file()).collect();
+            assert_eq!(files, ["2-nvram0.raw", "2-module0-nvram.raw"]);
+        }
+        let error = resolve(&file(&[1, 2])).unwrap_err().to_string();
+        assert!(error.contains("from one module alone"), "{error}");
+    }
+
     #[test]
     fn a_drive_with_its_own_identity_is_refused() {
         let mut file = machine("origin200", &[2], "r10000-180mhz-1mb");
