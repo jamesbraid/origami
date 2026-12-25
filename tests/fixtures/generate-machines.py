@@ -42,7 +42,7 @@ USAGE = [
     {"type": "i-brick", "at": "001i14"},
     {"type": "r-brick", "at": "001r19"},
 ]
-ONYX2 = [{"type": "onyx2", "at": at, "nodes": [2, 2]} for at in "12"]
+ONYX2 = [{"type": "onyx2", "at": at, "nodes": [2, 2]} for at in "123"]
 # Machines that list their modules.
 LISTED = [
     ("origin200", [{"type": "origin200-gigachannel-module", "at": "0", "nodes": [1]}]),
@@ -71,7 +71,9 @@ LISTED = [
     ("origin3400", USAGE + [{"type": "i-brick", "at": "001i17"}]),
     ("origin300", [{"type": "origin300-module", "at": "2", "nodes": [2]}]),
     ("onyx2-rack", ONYX2),
+    ("onyx2-rack", ONYX2[:2]),
     ("onyx2-rack", ONYX2[:1]),
+    ("onyx2-rack", ONYX2[::2]),
 ]
 
 

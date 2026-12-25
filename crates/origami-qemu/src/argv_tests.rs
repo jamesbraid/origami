@@ -78,7 +78,7 @@ fn every_configuration_keeps_its_command_line() {
         .filter(|build| build.nodes <= 16)
         .map(|build| launches(&machines, build))
         .collect();
-    assert_eq!(all.len(), 64);
+    assert_eq!(all.len(), 66);
     all.sort();
     let text = all.concat();
     if std::env::var_os("ORIGAMI_UPDATE_SNAPSHOT").is_some() {

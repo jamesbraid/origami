@@ -662,3 +662,94 @@ fn format1_origin2000_without_a_topology_upgrades_and_starts() {
     run(root, "config validate", &machine, &[]).unwrap();
     start_and_stop(root, &machine).unwrap();
 }
+
+/// QEMU numbers the parts of a machine through all its modules. The files of a
+/// module must not go by a number that another module changes.
+#[test]
+#[ignore = "needs the QEMU runtime: set ORIGAMI_RUNTIME_DIR"]
+fn a_module_keeps_its_files_when_others_come_and_go() {
+    use origami_machine::describe::Request;
+    use origami_machine::modules::Module;
+    let machines = machines();
+    let mut failures = vec![];
+    for machine in &machines.machines {
+        let find = |modules: &[Module]| {
+            let request = Request {
+                product: machine.name.clone(),
+                modules: modules.to_vec(),
+                ..Request::default()
+            };
+            machines.find(&request).ok()
+        };
+        let mut compared = 0;
+        for kind in &machine.modules {
+            let known = machines.module(kind).unwrap();
+            let standard = find(&[]).unwrap().modules;
+            let (like, others): (Vec<_>, Vec<_>) = standard
+                .into_iter()
+                .partition(|module| module.kind == *kind);
+            let full = known.processors.first().map(|p| p.cpus_per_node[0]);
+            let nodes = match like.first() {
+                Some(module) => module.nodes.clone(),
+                None => vec![full.unwrap_or(0); known.nodes as usize],
+            };
+            let four: Vec<Module> = (1..=4)
+                .map(|n| Module {
+                    at: match &known.letter {
+                        Some(letter) => format!("001{letter}{:02}", 30 + n),
+                        None => format!("{}", n + others.len()),
+                    },
+                    kind: kind.clone(),
+                    nodes: nodes.clone(),
+                    partition: None,
+                })
+                .collect();
+            let alone = [&others[..], &four[..1]].concat();
+            let stored =
+                |store: &origami_machine::describe::Store| store.at.as_ref() == Some(&four[0].at);
+            // One that stores nothing takes no number either.
+            if !find(&alone).is_some_and(|build| build.stores.iter().any(stored)) {
+                continue;
+            }
+            let builds: Vec<_> = (0..16)
+                .map(|set| {
+                    let mut modules = others.clone();
+                    let chosen = four.iter().enumerate().filter(|(n, _)| set & (1 << n) != 0);
+                    modules.extend(chosen.map(|(_, module)| module.clone()));
+                    find(&modules).filter(|_| !modules.is_empty())
+                })
+                .collect();
+            for (set, bit) in (0..16).flat_map(|set| (0..4).map(move |bit| (set, 1 << bit))) {
+                let (Some(with), Some(without)) = (&builds[set | bit], &builds[set & !bit]) else {
+                    continue;
+                };
+                if set & bit == 0 {
+                    continue;
+                }
+                for module in &without.modules {
+                    let files = |build: &origami_machine::Build| {
+                        let here = build.stores.iter();
+                        let here = here.filter(|store| store.at.as_ref() == Some(&module.at));
+                        let mut files: Vec<_> = here.map(|store| store.file()).collect();
+                        files.sort();
+                        files
+                    };
+                    let (then, now) = (files(with), files(without));
+                    compared += then.len();
+                    if then != now {
+                        let places: Vec<_> = with.modules.iter().map(|m| &*m.at).collect();
+                        failures.push(format!(
+                            "{} {places:?}: {} has {then:?}, with one module fewer {now:?}",
+                            machine.name, module.at
+                        ));
+                    }
+                }
+            }
+        }
+        println!("{}: {compared} files compared", machine.name);
+        if !machine.modules.is_empty() && machine.max_modules != Some(1) && compared == 0 {
+            failures.push(format!("{}: nothing to compare", machine.name));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

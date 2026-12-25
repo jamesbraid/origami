@@ -663,16 +663,18 @@ fn numbered(name: &str) -> (&str, &str) {
 
 /// Name `stores` by module and place in it. An engine numbers them through the
 /// machine, so its numbers follow the order the modules are listed in; one of a
-/// board in `slots` has the slot's name, which has the slot's own number.
-fn place_stores(stores: &mut [Store], slots: &[String]) {
+/// board in `slots`, each with its module, has the slot's name, which has the
+/// slot's own number.
+fn place_stores(stores: &mut [Store], slots: &[(String, Option<String>)]) {
     let mut seen: Vec<(String, String)> = vec![];
     for store in stores {
         let Some(at) = &store.at else { continue };
-        let of_slot = |slot: &&String| {
+        // `io1-flash` of the second IO board is not of a slot `io1` in another module.
+        let of_slot = |(slot, in_module): &(String, Option<String>)| {
             let rest = store.name.strip_prefix(slot.as_str());
-            rest.is_some_and(|rest| rest.starts_with('-'))
+            in_module.as_ref() == Some(at) && rest.is_some_and(|rest| rest.starts_with('-'))
         };
-        if slots.iter().any(|slot| of_slot(&slot)) {
+        if slots.iter().any(of_slot) {
             let own = counted(&store.name).map_or(&*store.name, |(_, own)| own);
             store.place = Some(format!("{at}-{own}"));
             continue;
@@ -814,9 +816,9 @@ impl Description {
                 .chain(slots.map(|slot| slot.at))
                 .for_each(|at| *at = Some(only.at.clone()));
         }
-        let names = slots(&mut config.graphics, &mut config.board_slots);
-        let names: Vec<_> = names.map(|slot| slot.name.clone()).collect();
-        place_stores(&mut config.stores, &names);
+        let places = slots(&mut config.graphics, &mut config.board_slots);
+        let places: Vec<_> = places.map(|s| (s.name.clone(), s.at.clone())).collect();
+        place_stores(&mut config.stores, &places);
         for slot in slots(&mut config.graphics, &mut config.board_slots) {
             // `m1-io5` is in the second module of the list.
             if counted(slot.name).is_some_and(|(kind, _)| kind == "m") {

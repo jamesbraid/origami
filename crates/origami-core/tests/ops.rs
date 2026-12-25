@@ -544,6 +544,23 @@ fn what_is_in_the_first_module_stays_there_with_one_module_or_two() {
 }
 
 #[test]
+fn a_module_keeps_its_files_when_one_between_goes_and_comes_back() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "onyx2-rack.2-2");
+    let add = |at: &str| ModuleEdit::Set(module(at, "onyx2", &[2, 2]));
+    change_modules(&engine, &dir, &[add("2"), add("3")]).unwrap();
+    set_mark(&dir, "3-io0-flash", 3);
+    set_mark(&dir, "3-io7-kona-flash", 7);
+    let marks = || ["3-io0-flash", "3-io7-kona-flash"].map(|name| mark(&dir, name));
+    change_modules(&engine, &dir, &[ModuleEdit::Remove("2".into())]).unwrap();
+    assert_eq!(marks(), [Some(3), Some(7)]);
+    assert_eq!(mark(&dir, "3-io1-flash"), None);
+    change_modules(&engine, &dir, &[add("2")]).unwrap();
+    assert_eq!(marks(), [Some(3), Some(7)]);
+}
+
+#[test]
 fn a_new_module_takes_the_place_of_one_that_moves_in_the_same_change() {
     let root = tempfile::tempdir().unwrap();
     let engine = Listed::new();
