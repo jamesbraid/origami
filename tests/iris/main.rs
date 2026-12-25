@@ -419,14 +419,15 @@ impl DiskRig {
         command
     }
 
-    fn origami(&self, args: &[&str]) {
+    fn origami(&self, args: &[&str]) -> String {
         let out = self.command(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(
             out.status.success(),
-            "{args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
+            "{args:?}: {said}{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        said
     }
 
     fn images(&self) -> Vec<(PathBuf, Vec<u8>)> {
@@ -515,6 +516,42 @@ fn an_overlay_writes_in_the_machine_and_not_beside_the_image() {
             "the machine keeps no {name}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_debugger_reads_a_running_machine_and_leaves_it_running() {
+    let rig = DiskRig::new(&[]);
+    let machine = rig.path("indy");
+    let machine = machine.to_str().unwrap();
+    rig.origami(&["run", "-m", machine, "-d", "--display", "none"]);
+    let debug = |args: &[&str]| rig.origami(&[&["debug"], args, &["-m", machine]].concat());
+    let pc = || {
+        let status = debug(&["status"]);
+        status.split("pc=").nth(1).unwrap()[..18].to_owned()
+    };
+
+    // The PROM starts at the reset vector, physical 0x1fc00000.
+    let words = |dump: String| dump.split_once(':').unwrap().1.to_owned();
+    let prom = words(debug(&["mem", "0xbfc00000", "--len", "16"]));
+    assert!(prom.split_whitespace().any(|byte| byte != "00"), "{prom}");
+    let physical = debug(&["mem", "0x1fc00000", "--physical", "--len", "16"]);
+    assert_eq!(words(physical), prom);
+    assert!(debug(&["regs"]).contains(" sp "));
+
+    debug(&["pause"]);
+    assert!(debug(&["status"]).contains("state=paused"));
+    let held = pc();
+    debug(&["regs"]);
+    assert_eq!(pc(), held, "reading a paused machine let it run");
+    debug(&["resume"]);
+    assert!(debug(&["status"]).contains("state=running"));
+    assert!((0..50).any(|_| pc() != held), "the machine did not resume");
+
+    let mut other = rig.command(&["debug", "regs", "--cpu", "1", "-m", machine]);
+    let other = other.output().unwrap();
+    assert!(!other.status.success());
+    rig.origami(&["stop", "-m", machine]);
 }
 
 #[cfg(unix)]

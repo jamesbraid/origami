@@ -25,7 +25,8 @@ tells gdb the guest is big-endian 64-bit MIPS, so registers and memory still
 work, and `--print` prints those `set` commands before the `target` line. Give
 memory addresses in full: `0xffffffff81003150`, not `0x81003150`.
 
-iris cannot open a stub on a running machine.
+iris cannot open a stub on a running machine. An external iris always
+starts with one; the built-in iris has none.
 
 ## Starting with a GDB stub
 
@@ -66,6 +67,11 @@ origami debug raw -m my-o200 '{"execute":"query-status"}'
 
 `GET /v1/debug/mem` returns raw `application/octet-stream` bytes by default, or
 JSON with a hex payload when the caller sends `Accept: application/json`.
+
+On an iris machine these commands stop the processor for a moment and reach
+only processor 0. Memory that is not mapped reads as zeros. `debug jit` is not
+available. The built-in iris has no `debug tlb` or `debug raw`. On an external
+iris, `debug raw` sends a command to its monitor.
 
 ## Hang and livelock triage
 

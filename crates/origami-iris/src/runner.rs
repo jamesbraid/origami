@@ -11,12 +11,13 @@ use origami_engine::{
     ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, MachineId, Result, RunProblem,
     RunState, Session, Stop, Wake,
 };
-use origami_host::{Exit, Hosted};
+use origami_host::{DebugBackend, DebugError, Exit, Hosted};
 use origami_machine::control::{
     copy_stores_for_ephemeral, lock_for_edit, reap_orphaned_ephemerals, EphemeralDir,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::{read_machine, MachineFile};
+use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -335,6 +336,7 @@ pub fn serve_with_options(
             display.as_deref(),
             disk_write_fault,
         )?);
+        let debugger = Arc::new(LocalDebugger(session.clone()));
         Ok(Hosted {
             session,
             engine: ENGINE,
@@ -348,7 +350,7 @@ pub fn serve_with_options(
             events_port: 0,
             events_socket: None,
             gdb_port: None,
-            debug_backend: None,
+            debug_backend: Some(debugger),
             name,
             engine_pid: 0,
             display_protocol,
@@ -584,6 +586,114 @@ impl LocalSession {
     fn end(&self, phase: &mut Phase, code: Option<i32>, last_error: Option<String>) {
         *phase = Phase::Exited { code, last_error };
         (self.wake)(MachineId(0));
+    }
+}
+
+/// `origami debug` on the machine in this process.
+struct LocalDebugger(Arc<LocalSession>);
+
+impl LocalDebugger {
+    /// Run `read` with the processor stopped: iris holds the processor's lock
+    /// for as long as it runs.
+    fn stopped<R>(
+        &self,
+        read: impl FnOnce(&dyn CpuDebug) -> R,
+    ) -> std::result::Result<(bool, R), String> {
+        let session = &self.0;
+        let phase = session.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*phase, Phase::Exited { .. }) {
+            return Err("the machine has exited".into());
+        }
+        let running = matches!(*phase, Phase::Running) && session.cpu.is_running();
+        if running {
+            session.cpu.stop();
+        }
+        let out = read(session.cpu.as_ref());
+        // A guest that powered off meanwhile stays off.
+        if running && iris::workstation::guest_power_offs() == session.power_offs_at_start {
+            session.cpu.start();
+        }
+        Ok((matches!(*phase, Phase::Running), out))
+    }
+
+    fn control(&self, control: Control, running: bool) -> std::result::Result<Value, String> {
+        self.0.control(control).map_err(|e| e.to_string())?;
+        Ok(json!({ "running": running }))
+    }
+}
+
+impl DebugBackend for LocalDebugger {
+    fn status(&self) -> std::result::Result<Value, String> {
+        let (running, regs) = self.stopped(|cpu| cpu.read_regs())?;
+        Ok(json!({
+            "running": running,
+            "gdb_port": null,
+            "arch": "mips64",
+            "cpus": [{ "index": 0, "pc": format!("0x{:x}", regs.pc), "halted": false }],
+        }))
+    }
+
+    fn pause(&self) -> std::result::Result<Value, String> {
+        self.control(Control::Pause, false)
+    }
+
+    fn resume(&self) -> std::result::Result<Value, String> {
+        self.control(Control::Resume, true)
+    }
+
+    fn regs(&self, cpu: u32) -> std::result::Result<Value, String> {
+        origami_host::iris_cpu(cpu)?;
+        let (_, regs) = self.stopped(|cpu| cpu.read_regs())?;
+        let mut values = [0; 38];
+        values[..32].copy_from_slice(&regs.r);
+        let cp0 = &regs.cp0;
+        values[32..].copy_from_slice(&[
+            cp0.status,
+            regs.lo,
+            regs.hi,
+            cp0.badvaddr,
+            cp0.cause,
+            regs.pc,
+        ]);
+        Ok(origami_host::mips64_regs("mips64", cpu, "iris", &values))
+    }
+
+    fn mem(
+        &self,
+        cpu: u32,
+        space: &str,
+        addr: u64,
+        len: usize,
+    ) -> std::result::Result<Vec<u8>, String> {
+        origami_host::iris_cpu(cpu)?;
+        let (_, bytes) = self.stopped(|cpu| {
+            let from = match space {
+                "physical" => {
+                    origami_host::mips64_physical_address(addr, cpu.read_regs().cp0.status)?
+                }
+                // A 32-bit address stands for its sign extension.
+                _ => u32::try_from(addr).map_or(addr, |low| i64::from(low as i32) as u64),
+            };
+            let mut bytes = vec![0; len];
+            cpu.read_mem(from, &mut bytes)
+                .map_err(|()| format!("iris cannot read memory at 0x{addr:x}"))?;
+            Ok::<_, String>(bytes)
+        })?;
+        bytes
+    }
+
+    fn translate(&self, _cpu: u32, _addr: u64) -> std::result::Result<Value, DebugError> {
+        Err(DebugError::Unsupported(
+            "the built-in iris does not expose its TLB".into(),
+        ))
+    }
+
+    fn jit(&self) -> std::result::Result<Value, String> {
+        Err("the built-in iris does not expose JIT statistics".into())
+    }
+
+    fn raw(&self, _command: &str, _hmp: bool) -> std::result::Result<Value, String> {
+        Err("the built-in iris has no monitor".into())
     }
 }
 

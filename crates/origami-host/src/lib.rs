@@ -18,8 +18,8 @@ mod tty;
 
 pub use client::SessionInfo;
 pub use debug::{
-    analyze_hang, retain_tlb_entries_mapping, DebugBackend, DebugError, IrisDebugBackend,
-    QemuDebugBackend,
+    analyze_hang, iris_cpu, mips64_physical_address, mips64_regs, retain_tlb_entries_mapping,
+    DebugBackend, DebugError, IrisDebugBackend, QemuDebugBackend,
 };
 pub use display_bridge::DisplayBridge;
 pub use host::{Host, SerialLineSpec};

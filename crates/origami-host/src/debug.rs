@@ -405,6 +405,14 @@ impl IrisDebugBackend {
         Ok(decode_gdb_rle(&resp))
     }
 
+    fn gdb_registers(stream: &mut TcpStream) -> Result<String, String> {
+        let hex = Self::gdb_packet(stream, "g")?;
+        if hex.starts_with('E') {
+            return Err(format!("GDB register read failed: {hex}"));
+        }
+        Ok(hex)
+    }
+
     fn with_gdb<T>(
         &self,
         f: impl FnOnce(&mut TcpStream) -> Result<T, String>,
@@ -446,41 +454,85 @@ impl IrisDebugBackend {
 }
 
 fn parse_gdb_mips64_regs(arch: &str, cpu: u32, hex: &str) -> Result<Value, String> {
+    let bytes = decode_hex_bytes(hex.trim())?;
+    let (words, _) = bytes.as_chunks::<8>();
+    let values = words
+        .first_chunk::<38>()
+        .ok_or_else(|| format!("short GDB register packet: {} bytes", bytes.len()))?
+        .map(u64::from_be_bytes);
+    Ok(mips64_regs(arch, cpu, "iris:gdb", &values))
+}
+
+/// The `regs` reply for a MIPS64 processor. `values` is in GDB's order: r0 to
+/// r31, status, lo, hi, badvaddr, cause, pc.
+pub fn mips64_regs(arch: &str, cpu: u32, source: &str, values: &[u64; 38]) -> Value {
     const NAMES: [&str; 38] = [
         "r0", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
         "t7", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp",
         "s8", "ra", "status", "lo", "hi", "badvaddr", "cause", "pc",
     ];
-    let bytes = decode_hex_bytes(hex.trim())?;
-    if bytes.len() < 38 * 8 {
-        return Err(format!("short GDB register packet: {} bytes", bytes.len()));
-    }
-    let mut gpr = Vec::with_capacity(32);
-    let mut special = Vec::with_capacity(6);
-    for (idx, name) in NAMES.iter().enumerate() {
-        let start = idx * 8;
-        let val = u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap());
-        let entry = json!({
-            "reg": name,
-            "bits": 64,
-            "value": format!("0x{val:x}"),
-        });
-        if idx < 32 {
-            gpr.push(entry);
-        } else {
-            special.push(entry);
-        }
-    }
-    Ok(json!({
+    let named: Vec<_> = NAMES.iter().zip(values).collect();
+    let entries = |regs: &[(&&str, &u64)]| -> Vec<Value> {
+        regs.iter()
+            .map(|(name, val)| json!({ "reg": name, "bits": 64, "value": format!("0x{val:x}") }))
+            .collect()
+    };
+    let table: Vec<String> = named
+        .chunks(4)
+        .map(|row| {
+            let cells: Vec<_> = row
+                .iter()
+                .map(|(name, val)| format!("{name:>8} {val:016x}"))
+                .collect();
+            cells.join(" ")
+        })
+        .collect();
+    json!({
         "arch": arch,
         "cpu": cpu,
-        "source": "iris:gdb",
-        "groups": {
-            "gpr": gpr,
-            "special": special,
-        },
-        "raw": format!("gdb g ({} bytes)", bytes.len()),
-    }))
+        "source": source,
+        "groups": { "gpr": entries(&named[..32]), "special": entries(&named[32..]) },
+        "raw": table.join("\n"),
+    })
+}
+
+/// The unmapped, cached kernel address that reads physical address `addr` on a
+/// processor whose Status register is `status`.
+pub fn mips64_physical_address(addr: u64, status: u64) -> Result<u64, String> {
+    const KSEG0: u64 = 0xffff_ffff_8000_0000;
+    const XKPHYS_CACHED: u64 = 0x9800_0000_0000_0000;
+    if addr < 0x2000_0000 {
+        return Ok(KSEG0 | addr);
+    }
+    // EXL or ERL means kernel mode whatever KSU says. KX, SX and UX turn on
+    // 64-bit addresses in kernel, supervisor and user mode.
+    let ksu = if status & 0x6 != 0 {
+        0
+    } else {
+        status >> 3 & 3
+    };
+    let wide = match ksu {
+        0 => status & 0x80,
+        1 => status & 0x40,
+        _ => status & 0x20,
+    };
+    if wide == 0 {
+        return Err(format!(
+            "physical address 0x{addr:x} is above 512 MB, which iris can read only while the processor uses 64-bit addresses, and it does not now"
+        ));
+    }
+    if addr >> 59 != 0 {
+        return Err(format!("0x{addr:x} is not a physical address"));
+    }
+    Ok(XKPHYS_CACHED | addr)
+}
+
+/// iris's debugger reaches one processor.
+pub fn iris_cpu(cpu: u32) -> Result<(), String> {
+    match cpu {
+        0 => Ok(()),
+        _ => Err(format!("iris can inspect only processor 0, not {cpu}")),
+    }
 }
 
 fn decode_gdb_rle(raw: &[u8]) -> String {
@@ -550,15 +602,24 @@ impl DebugBackend for IrisDebugBackend {
     }
 
     fn regs(&self, cpu: u32) -> Result<Value, String> {
-        let hex = self.with_gdb(|s| Self::gdb_packet(s, "g"))?;
-        if hex.starts_with('E') {
-            return Err(format!("GDB register read failed: {hex}"));
-        }
+        iris_cpu(cpu)?;
+        let hex = self.with_gdb(Self::gdb_registers)?;
         parse_gdb_mips64_regs(&self.arch, cpu, &hex)
     }
 
-    fn mem(&self, _cpu: u32, _space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
-        let hex = self.with_gdb(|s| Self::gdb_packet(s, &format!("m{addr:x},{len:x}")))?;
+    fn mem(&self, cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
+        iris_cpu(cpu)?;
+        let hex = self.with_gdb(|s| {
+            let mut from = addr;
+            if space == "physical" {
+                const STATUS: usize = 32;
+                let regs = decode_hex_bytes(Self::gdb_registers(s)?.trim())?;
+                let (words, _) = regs.as_chunks::<8>();
+                let status = words.get(STATUS).ok_or("short GDB register packet")?;
+                from = mips64_physical_address(addr, u64::from_be_bytes(*status))?;
+            }
+            Self::gdb_packet(s, &format!("m{from:x},{len:x}"))
+        })?;
         if hex.starts_with('E') {
             return Err(format!("GDB memory read at 0x{addr:x} failed: {hex}"));
         }
@@ -572,10 +633,28 @@ impl DebugBackend for IrisDebugBackend {
         Ok(bytes[..len].to_vec())
     }
 
-    fn translate(&self, _cpu: u32, _addr: u64) -> Result<Value, DebugError> {
-        Err(DebugError::Unsupported(
-            "Iris does not expose TLB translation over monitor or GDB".into(),
-        ))
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError> {
+        iris_cpu(cpu)?;
+        // Address 0 asks for every entry.
+        let command = match addr {
+            0 => "tlb dump".to_owned(),
+            _ => format!("translate 0x{addr:x}"),
+        };
+        // The monitor answers these only while the processor is stopped.
+        let running = self.status()?["running"] == true;
+        if running {
+            self.monitor_ok("machine-stop")?;
+        }
+        let out = self.monitor_ok(&command);
+        if running {
+            self.monitor_ok("machine-start")?;
+        }
+        Ok(json!({
+            "cpu": cpu,
+            "addr": format!("0x{addr:x}"),
+            "source": "iris:monitor",
+            "raw": out?.trim_end(),
+        }))
     }
 
     fn jit(&self) -> Result<Value, String> {
@@ -583,7 +662,7 @@ impl DebugBackend for IrisDebugBackend {
     }
 
     fn raw(&self, command: &str, _hmp: bool) -> Result<Value, String> {
-        let out = self.send(command)?;
+        let out = self.monitor_ok(command)?;
         Ok(json!({ "command": command, "output": out }))
     }
 
@@ -1402,6 +1481,74 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
         assert!(special
             .iter()
             .any(|r| r["reg"] == "pc" && r["value"] == "0xffffffffbfc00000"));
+        let table = regs["raw"].as_str().unwrap();
+        assert!(table.contains("pc ffffffffbfc00000"), "{table}");
+    }
+
+    #[test]
+    fn a_physical_address_is_read_through_a_segment_the_processor_can_use() {
+        let at = mips64_physical_address;
+        assert_eq!(at(0x0800_1000, 0), Ok(0xffff_ffff_8800_1000));
+        // KX in kernel mode, and in user mode after an exception.
+        assert_eq!(at(0x2000_0000, 0x80), Ok(0x9800_0000_2000_0000));
+        assert_eq!(at(0x2000_0000, 0x92), Ok(0x9800_0000_2000_0000));
+        // User mode looks at UX.
+        assert!(at(0x2000_0000, 0x90).is_err());
+        assert_eq!(at(0x2000_0000, 0x30), Ok(0x9800_0000_2000_0000));
+        assert!(at(0x9000_0000_0000_0000, 0x80).is_err());
+    }
+
+    /// A monitor that answers each command with the reply listed for it.
+    fn monitor(replies: &'static [(&'static str, &'static str)]) -> (u16, thread::JoinHandle<()>) {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for (command, reply) in replies {
+                let (mut s, _) = listener.accept().unwrap();
+                s.write_all(b"iris Monitor\r\n> ").unwrap();
+                let mut line = String::new();
+                BufReader::new(s.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                assert_eq!(line.trim(), *command);
+                write!(s, "{reply}\r\n> ").unwrap();
+            }
+        });
+        (port, server)
+    }
+
+    #[test]
+    fn iris_translates_an_address_with_the_processor_stopped() {
+        let (port, server) = monitor(&[
+            ("machine-status json", "{\"state\":\"running\"}"),
+            ("machine-stop", "ok"),
+            (
+                "translate 0x88001000",
+                "Translated { phys_addr: 0x08001000 }",
+            ),
+            ("machine-start", "ok"),
+        ]);
+        let backend = IrisDebugBackend::new(port, None, "mips64");
+        let reply = backend.translate(0, 0x8800_1000).unwrap();
+        assert_eq!(reply["raw"], "Translated { phys_addr: 0x08001000 }");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn iris_refuses_an_unknown_command_and_another_processor() {
+        let (port, server) = monitor(&[("nonsense", "Error: Unknown command: nonsense")]);
+        let backend = IrisDebugBackend::new(port, None, "mips64");
+        let error = backend.raw("nonsense", false).unwrap_err();
+        assert!(error.contains("Unknown command"), "{error}");
+        server.join().unwrap();
+        for error in [
+            backend.regs(1).unwrap_err(),
+            backend.mem(1, "virtual", 0, 4).unwrap_err(),
+            backend.translate(1, 0).unwrap_err().to_string(),
+        ] {
+            assert!(error.contains("processor 0"), "{error}");
+        }
     }
 
     #[test]

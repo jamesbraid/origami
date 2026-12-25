@@ -18,12 +18,17 @@ New:
   the date once as root and it stays right.
 - Debugging: `origami debug gdb` works on a running machine started without
   `--gdb`, so a hang can be debugged without a restart.
+- `debug status`, `pause`, `resume`, `regs`, `mem` and `hang` work on machines
+  that run on the built-in iris. `debug tlb` works on an external iris.
 - `run --icount off` runs a machine without instruction counting. On an O2 it
   also turns on `timer-cpu-time`, which could not be used before.
   `info --command` takes `--icount` too.
 - `--icount N` is refused when the machine does not list that shift.
 
 Fixes:
+- On an external iris, `debug mem --physical` no longer returns zeros,
+  `debug regs` prints the registers and refuses a processor it cannot reach,
+  and `debug raw` fails for a command iris does not know.
 - Installing IRIX on a busy computer no longer fails with "no reply from
   the runner in time" when the machine takes more than two seconds to
   answer.
