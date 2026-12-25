@@ -59,11 +59,19 @@ impl Held {
         };
         if named != self.drive.image {
             remove_if_there(&self.dir.resolve(&named))?;
-        } else if self.owned() {
+        } else if self.owned() && !self.links_to(&self.dir.resolve(&named)) {
             return Ok(true);
         }
         fs::remove_file(receipt)?;
         Ok(false)
+    }
+
+    /// Whether an iris of the user's own was last given `image`. Its writes are then
+    /// newer than a fold into that image.
+    fn links_to(&self, image: &Path) -> bool {
+        let link = self.dir.iris_disk_link(&self.drive);
+        let same = |link: PathBuf| Some(link) == image.canonicalize().ok();
+        !self.at.is_dir() && link.is_symlink() && link.canonicalize().is_ok_and(same)
     }
 
     /// Write the new image and return its path in the machine's folder.
@@ -450,6 +458,33 @@ mod tests {
         held.drive.image = copy.clone();
         assert!(!held.finished().unwrap());
         assert!(root.path().join(copy).exists() && !held.receipt().exists());
+    }
+
+    /// The first fold was cut short after the machine had its image.
+    #[cfg(unix)]
+    #[test]
+    fn writes_made_since_a_fold_are_folded_and_not_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let (drives, disks) = (root.path().join("drives"), root.path().join("state/disks"));
+        fs::create_dir(&drives).unwrap();
+        fs::create_dir_all(&disks).unwrap();
+        fs::write(drives.join(".fold-0-1.folded"), "drives/new.raw").unwrap();
+        fs::write(drives.join("new.raw"), [b'B'; 512]).unwrap();
+        fs::write(drives.join("old.raw"), [b'B'; 512]).unwrap();
+        let at = disks.join("disk-1.raw.overlay");
+        fs::write(&at, [b'N'; 512]).unwrap();
+        let drive = serde_json::json!({
+            "name": "disk", "type": "disk", "image": "drives/new.raw", "bus": 0, "target": 1,
+        });
+        let drive: Drive = serde_json::from_value(drive).unwrap();
+        let held = Held::take(MachineDir::new(root.path()), drive, at).unwrap();
+        let link = disks.join("disk-1.raw");
+        std::os::unix::fs::symlink(drives.join("old.raw"), &link).unwrap();
+        assert!(held.finished().unwrap());
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(drives.join("new.raw"), &link).unwrap();
+        assert!(!held.finished().unwrap());
+        assert!(drives.join("new.raw").exists() && !held.receipt().exists());
     }
 
     #[test]
