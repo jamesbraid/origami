@@ -223,5 +223,10 @@ fn an_external_iris_does_not_start_on_a_disk_with_writes_it_cannot_see() {
         "/bin/false",
     ];
     let error = fail(root, &run);
-    assert!(error.contains("origami drive fold"), "{error}");
+    // Only a Unix host can read that folder.
+    let said = match cfg!(unix) {
+        true => "origami drive fold",
+        false => "Origami cannot copy it on this system",
+    };
+    assert!(error.contains(said), "{error}");
 }

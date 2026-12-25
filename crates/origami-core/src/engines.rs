@@ -106,6 +106,21 @@ struct View<'a> {
     stand_ins: &'a [String],
 }
 
+/// Guest writes to a drive that the engine asked about does not see.
+struct HeldElsewhere {
+    message: String,
+    can_fold: bool,
+}
+
+impl HeldElsewhere {
+    fn code(&self) -> &'static str {
+        match self.can_fold {
+            true => Problem::UNFOLDED,
+            false => "drive",
+        }
+    }
+}
+
 impl<'a> View<'a> {
     fn read(engines: &'a [&'a dyn Engine], dir: &Path, stand_ins: &'a [String]) -> Result<Self> {
         let mut file = read_machine(dir)?;
@@ -278,9 +293,9 @@ impl<'a> View<'a> {
                     drive.kind
                 ),
                 // Refused only on a move, which would leave the writes behind.
-                (_, Some(message)) if !option.remembered => {
-                    code = Problem::UNFOLDED;
-                    message
+                (_, Some(held)) if !option.remembered => {
+                    code = held.code();
+                    held.message
                 }
                 _ => continue,
             };
@@ -291,23 +306,33 @@ impl<'a> View<'a> {
 
     /// What other than the engine `id` holds guest writes to `drive`, in words.
     /// `external` is for an iris of the user's own, which is none of the engines.
-    fn held_by_another(&self, id: &str, drive: &Drive, external: bool) -> Option<String> {
+    fn held_by_another(&self, id: &str, drive: &Drive, external: bool) -> Option<HeldElsewhere> {
         let name = engine_name(id);
-        let mut others = self.engines.iter().filter(|other| other.info().id != id);
-        let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty());
-        let other = other.map(|other| engine_name(&other.info().id));
+        let others = self.engines.iter().filter(|other| other.info().id != id);
+        let mut held = others.map(|other| {
+            let writes = other.guest_writes(&self.dir, drive);
+            (engine_name(&other.info().id), writes)
+        });
         let theirs = || {
             // No iris puts them over a disk without an overlay.
             let used = drive.overlay && !external;
             let built_in = self.engines.iter().any(|engine| engine.info().id == "iris");
-            used && !self.dir.external_iris_writes(drive, built_in).is_empty()
+            let writes = used.then(|| self.dir.external_iris_writes(drive, built_in))?;
+            Some(("An iris of your own (--iris)".into(), writes))
         };
-        let other = other.or_else(|| theirs().then(|| "An iris of your own (--iris)".into()))?;
-        Some(format!(
+        let (other, writes) = held
+            .find(|(_, writes)| !writes.is_empty())
+            .or_else(|| theirs().filter(|(_, writes)| !writes.is_empty()))?;
+        let mut message = format!(
             "{other} holds what the guest wrote to {} outside its image, where {name} would not \
              see it",
             crate::facade::drive_title(&self.file, drive)
-        ))
+        );
+        let can_fold = writes.iter().all(|at| crate::fold::can_fold(at));
+        if !can_fold {
+            message.push_str("; Origami cannot copy it on this system");
+        }
+        Some(HeldElsewhere { message, can_fold })
     }
 
     /// What the engine the machine is on does not see of its disks, left by a
@@ -317,7 +342,9 @@ impl<'a> View<'a> {
         let drives = self.file.drive.iter().filter(mine);
         drives
             .filter_map(|drive| {
-                let message = self.held_by_another(&engine.info().id, drive, false)?;
+                let message = self
+                    .held_by_another(&engine.info().id, drive, false)?
+                    .message;
                 Some(Difference::new(&format!("drive/{}", drive.name), message))
             })
             .collect()
@@ -581,11 +608,11 @@ pub fn check_guest_writes(engines: &[&dyn Engine], dir: &Path, engine: &str) -> 
         shared_processors: vec![],
     };
     for drive in &view.file.drive {
-        if let Some(message) = view.held_by_another(engine, drive, true) {
+        if let Some(held) = view.held_by_another(engine, drive, true) {
             let part = format!("drive/{}", drive.name);
             option
                 .problems
-                .push(Problem::new(Problem::UNFOLDED, &part, message));
+                .push(Problem::new(held.code(), &part, held.message));
         }
     }
     if option.problems.is_empty() {

@@ -158,6 +158,11 @@ fn a_drive_the_other_engine_cannot_see_whole_stops_a_switch() {
         message.contains("fake holds what the guest wrote"),
         "{message}"
     );
+    // Only a Unix host can read that folder.
+    let folds = f.other_option().drives_to_fold();
+    assert_eq!(!folds.is_empty(), cfg!(unix), "{message}");
+    let said = message.ends_with("cannot copy it on this system");
+    assert_eq!(said, cfg!(windows), "{message}");
     fs::remove_dir_all(overlay).unwrap();
 
     let qcow2 = f.root.path().join("disk.qcow2");

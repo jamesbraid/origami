@@ -16,6 +16,12 @@ use std::time::SystemTime;
 const RECEIPT: &str = "folded";
 const BLOCK: usize = 64 << 10;
 
+/// Whether this system can fold the writes at `at`. Which image an overlay's
+/// folder is for is known by Unix file numbers alone.
+pub(crate) fn can_fold(at: &Path) -> bool {
+    cfg!(unix) || !at.is_dir()
+}
+
 /// The writes an engine holds for one drive.
 pub(crate) struct Held {
     pub dir: MachineDir,
