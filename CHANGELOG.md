@@ -74,6 +74,8 @@ Changed:
   each engine's options in `[engine.private]` move to `[engines.ID]` there.
 
 Fixed:
+- `--ephemeral` runs are safe in a home folder that several computers share. Any
+  `origami` command on one computer could delete the files of a run on another.
 - New Machine on Linux, macOS and Windows asks for the boot PROM of a model that
   needs one of yours, such as the Indigo.
 - `origami input move` and `click X Y` say so when the machine's pointer cannot be

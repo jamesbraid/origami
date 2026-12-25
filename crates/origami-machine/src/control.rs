@@ -562,8 +562,11 @@ impl EphemeralDir {
                 #[cfg(not(unix))]
                 fs::create_dir(path.join(sub))?;
             }
-            let lock = open_ephemeral_lock(&path.join(EPHEMERAL_LOCK), true)?;
+            let mut lock = open_ephemeral_lock(&path.join(EPHEMERAL_LOCK), true)?;
             lock.lock_shared()?;
+            io::Write::write_all(&mut lock, this_host().as_bytes())?;
+            // NFS may otherwise keep the name back until the file is closed.
+            lock.sync_all()?;
             let id = session_id(&path)?;
             Ok(Self {
                 path: dunce::canonicalize(&path)?,
@@ -690,6 +693,17 @@ impl Drop for EphemeralDir {
     }
 }
 
+/// The name of this computer, or nothing where the ephemeral root is never shared.
+/// Computers that share a home folder need different names.
+fn this_host() -> String {
+    #[cfg(target_os = "linux")]
+    return fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_owned())
+        .unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    String::new()
+}
+
 fn open_ephemeral_lock(path: &Path, create_new: bool) -> io::Result<fs::File> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true);
@@ -753,6 +767,13 @@ pub fn reap_orphaned_ephemerals_in(root: &Path) -> usize {
             continue;
         };
         if !lock_meta.is_file() {
+            continue;
+        }
+        // In a home shared over NFS, a lock held on another computer looks free.
+        let Ok(host) = fs::read_to_string(&lock_path) else {
+            continue;
+        };
+        if host != this_host() {
             continue;
         }
         let Ok(file) = open_ephemeral_lock(&lock_path, false) else {
@@ -1198,7 +1219,7 @@ mod tests {
         // Orphaned dir whose lock is free.
         let orphan = eph_root.join("orphan");
         fs::create_dir_all(orphan.join("state")).unwrap();
-        fs::write(orphan.join("ephemeral.lock"), b"").unwrap();
+        fs::write(orphan.join("ephemeral.lock"), this_host()).unwrap();
 
         // Directory without ephemeral.lock must be untouched.
         let unmanaged = eph_root.join("unmanaged");
@@ -1207,7 +1228,7 @@ mod tests {
         // Symlink to an external dir must be untouched.
         let external = root.path().join("external");
         fs::create_dir_all(&external).unwrap();
-        fs::write(external.join("ephemeral.lock"), b"").unwrap();
+        fs::write(external.join("ephemeral.lock"), this_host()).unwrap();
         let link = eph_root.join("link");
         std::os::unix::fs::symlink(&external, &link).unwrap();
 
@@ -1230,6 +1251,29 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_this_computers_orphans_are_reaped() {
+        let home = tempfile::tempdir().unwrap();
+        let root = &home.path().join("ephemeral");
+        let live = EphemeralDir::create_in(root).unwrap();
+        let ours = fs::read(live.path.join(EPHEMERAL_LOCK)).unwrap();
+        assert!(!ours.is_empty());
+        // A lock without a name may belong to a run that is just starting.
+        for (name, host) in [
+            ("ours", ours),
+            ("theirs", b"another-computer".to_vec()),
+            ("starting", vec![]),
+        ] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join(EPHEMERAL_LOCK), host).unwrap();
+        }
+        assert_eq!(reap_orphaned_ephemerals_in(root), 1);
+        assert!(!root.join("ours").exists());
+        assert!(root.join("theirs").exists());
+        assert!(root.join("starting").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn ephemeral_drop_and_reap_remove_lock_file_and_nested_contents() {
@@ -1247,7 +1291,7 @@ mod tests {
         let orphan = eph_root.join("eph-orphan");
         fs::create_dir_all(orphan.join("state")).unwrap();
         fs::write(orphan.join("state/run.json"), b"{}").unwrap();
-        fs::write(orphan.join("ephemeral.lock"), b"").unwrap();
+        fs::write(orphan.join("ephemeral.lock"), this_host()).unwrap();
         assert_eq!(reap_orphaned_ephemerals_in(&eph_root), 1);
         assert!(!orphan.exists());
         assert!(!orphan.join("ephemeral.lock").exists());

@@ -330,6 +330,11 @@ once at a time unless you pass `--ephemeral`, which runs against disposable over
 directory (on Linux in `~/.cache/origami/ephemeral/`; see
 [automation](automation.md)).
 
+The next `origami` command clears what a crashed `--ephemeral` run left behind, but only
+on the computer it ran on. If computers share your home folder, give each its own host
+name, and give a container a fixed one. When one of them is gone for good, delete its folders in
+`~/.cache/origami/ephemeral/` yourself; the `ephemeral.lock` in each names its computer.
+
 A disposable run starts from the disks as the machine would boot them now,
 with the changes kept in `state/overlays/` or a `.diff.chd`, and discards what
 it writes. It reads those files, so it is refused while the machine is running,
