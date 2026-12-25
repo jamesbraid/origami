@@ -745,8 +745,9 @@ mod tests {
         let socket = dir.path().join("control");
         let _server = origami_protocol::Server::bind_unix(&socket, Arc::new(SlowRunner)).unwrap();
         let io = || Io::Null;
-        let child = ManagedChild::spawn(Command::new("true"), ChildIo::new(io(), io(), io()), true)
-            .unwrap();
+        let child =
+            ManagedChild::spawn(Command::new("true"), ChildIo::new(io(), io(), io()), false)
+                .unwrap();
         let session = IrisSession {
             id: MachineId(1),
             inner: Arc::new(Inner {
