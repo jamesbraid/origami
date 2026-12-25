@@ -1137,6 +1137,7 @@ public static class Selftest
         await Dismiss();
         Check("settings: the picture comes back when Settings closes", await Until(() => disp.WindowVisible, 4000));
         // Delete asks with the core's words; a running machine cannot be deleted. (The core has no recorder for the Recycle Bin in the fake build, so nothing is deleted here.)
+        var trashed = core.FakeTrashed().Length;
         w.Invoke("machine.remove");
         await Task.Delay(300);
         Check("delete: a running machine cannot be deleted", w.OpenDialogForTest == null && core.Machines().Any(m => m.Key == key));
@@ -1149,10 +1150,10 @@ public static class Selftest
         var delDialog = w.OpenDialogForTest;
         Check("delete: a stopped machine asks first, in the core's Windows words, with Cancel as the default",
             delDialog is { DefaultButton: ContentDialogButton.Close, CloseButtonText: "Cancel", PrimaryButtonText: "Delete" } && (string)delDialog.Title == $"Delete {stoppedOther.Name}?" && delDialog.Content is TextBlock { Text: var body } && body.Contains("Recycle Bin"), delDialog?.Title as string ?? "no dialog");
-        Check("delete: the alert asked the core's plan first and nothing moved", core.FakeTrashed().Length == 0);
+        Check("delete: the alert asked the core's plan first and nothing moved", core.FakeTrashed().Length == trashed);
         await Capture(w, dir, "alert-delete");
         await Dismiss();
-        Check("delete: cancelling keeps the machine", core.Machines().Any(m => m.Key == stoppedOther.Key) && core.FakeTrashed().Length == 0);
+        Check("delete: cancelling keeps the machine", core.Machines().Any(m => m.Key == stoppedOther.Key) && core.FakeTrashed().Length == trashed);
 
         // --- keyboard, real scancodes through the OS ---
         await RequireInput(w, "the keyboard steps", true);
@@ -1432,7 +1433,7 @@ public static class Selftest
         await w.RemoveAsync(doomed, confirmed: true);
         await Capture(w, dir, "toast-deleted");
         Check("delete: confirming moves the folder to the core's recorded trash and says so in a toast",
-            core.FakeTrashed().Length == 1 && core.FakeTrashed()[0].Contains(doomedName) && core.Machines().All(m => m.Key != doomed) && w.StatusForTest == $"{doomedName} moved to the Recycle Bin",
+            core.FakeTrashed().Length == trashed + 1 && core.FakeTrashed()[^1].Contains(doomedName) && core.Machines().All(m => m.Key != doomed) && w.StatusForTest == $"{doomedName} moved to the Recycle Bin",
             string.Join("|", core.FakeTrashed()) + " / " + w.StatusForTest);
 
         // --- a machine with no display opens to its console ---
