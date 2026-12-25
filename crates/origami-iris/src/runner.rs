@@ -987,6 +987,27 @@ mod tests {
     }
 
     #[test]
+    fn iris_gives_the_guest_the_machines_subnet() {
+        let machines = describe::description(Iris::Linked);
+        let build = &machines.builds[0];
+        let mut file = usual(build, None).to_file();
+        let client = |file: &origami_machine::MachineFile| {
+            let ports = Ports {
+                console: 1001,
+                second: 1002,
+                third: 0,
+                monitor: 0,
+            };
+            let text = config::iris_toml(build, file, &MachineDir::new("/m"), ports, &[]);
+            let subnet = accepted(&text.unwrap()).network().nat_subnet;
+            subnet.unwrap_or_default().client_ip.to_string()
+        };
+        assert_eq!(client(&file), "10.98.0.2");
+        file.network.subnet = Some("172.20.5.0/24".into());
+        assert_eq!(client(&file), "172.20.5.2");
+    }
+
+    #[test]
     fn iris_accepts_every_machine_the_description_offers() {
         let machines = describe::description(Iris::Linked);
         let dir = MachineDir::new("/m");

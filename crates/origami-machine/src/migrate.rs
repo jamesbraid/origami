@@ -141,9 +141,15 @@ fn from_format2(
 /// Whether an upgrade note only says how the machine's files are named, as
 /// opposed to what its guest sees.
 pub fn is_bookkeeping(note: &str) -> bool {
-    ["topology ", "input ", "machine.toml ", "removed setting "]
-        .iter()
-        .any(|start| note.starts_with(start))
+    [
+        "topology ",
+        "input ",
+        "network ",
+        "machine.toml ",
+        "removed setting ",
+    ]
+    .iter()
+    .any(|start| note.starts_with(start))
 }
 
 /// Bring a machine of format 4 or later up to date, with the flash store each
@@ -192,6 +198,7 @@ fn from_current(
     notes.extend(
         add_replaceable(stores, dir, machines, &mut file, prom, io_prom)?.unwrap_or_default(),
     );
+    notes.extend(network_note(&file));
     write(dir, &file, build)?;
     let older = match renamed {
         true => ". Older Origami releases would not find the renamed files under state/ with it",
@@ -573,9 +580,12 @@ impl TryFrom<Format5> for MachineFile {
     type Error = crate::Error;
 
     fn try_from(old: Format5) -> Result<Self> {
-        let mut pipe = old.pipe;
+        let (mut pipe, mut network) = (old.pipe, old.network);
         if old.engine.id == "iris" && pipe.is_empty() {
             pipe.extend(iris_board(&old.machine.model));
+        }
+        if had_iris_subnet(&old.engine.id, &network.mode, !old.share.is_empty()) {
+            network.subnet.get_or_insert_with(|| IRIS_SUBNET.into());
         }
         // The slots of an Origin 200 of two modules were named by module.
         for pipe in &mut pipe {
@@ -587,7 +597,7 @@ impl TryFrom<Format5> for MachineFile {
             format: crate::MACHINE_FORMAT,
             machine: old.machine.current()?,
             identity: old.identity,
-            network: old.network,
+            network,
             pipe,
             board: vec![],
             drive: old.drive,
@@ -605,6 +615,30 @@ impl TryFrom<Format5> for MachineFile {
             },
         })
     }
+}
+
+/// The network of a machine that ran on the built-in iris up to 0.8.2.
+const IRIS_SUBNET: &str = "192.168.0.0/24";
+
+/// Whether the guest had [`IRIS_SUBNET`], whatever its file said. With shares
+/// Origami ran the network itself, and used the machine's own.
+fn had_iris_subnet(engine: &str, mode: &str, shares: bool) -> bool {
+    engine == "iris" && mode == "user" && !shares
+}
+
+/// What the upgrade of `file` says about its network.
+fn network_note(file: &MachineFile) -> Option<String> {
+    let network = &file.network;
+    if !had_iris_subnet(&file.engine.id, &network.mode, !file.share.is_empty()) {
+        return None;
+    }
+    let subnet = network.subnet.as_deref()?;
+    Some(match subnet {
+        IRIS_SUBNET => format!("network {subnet}, which iris has always used, is now in host.toml"),
+        _ => format!(
+            "the guest's network now has {subnet}, as its file says; iris used {IRIS_SUBNET}"
+        ),
+    })
 }
 
 /// The board an iris machine had while there was no choice, and so no record.
@@ -1025,6 +1059,38 @@ fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Up to 0.8.2 the built-in iris ignored the subnet, except with shares.
+    #[test]
+    fn an_iris_machine_keeps_the_network_its_guest_was_installed_on() {
+        let machines = crate::test_machines();
+        let share = "[[share]]\nname = \"src\"\npath = \"/src\"\n";
+        let named = "[network]\nmode = \"user\"\nsubnet = \"10.42.0.0/24\"\n";
+        let offline = "[network]\nmode = \"none\"\n";
+        for (engine, more, subnet, note) in [
+            ("iris", "", Some(IRIS_SUBNET), "is now in host.toml"),
+            ("iris", named, Some("10.42.0.0/24"), "now has 10.42.0.0/24"),
+            ("iris", share, None, ""),
+            ("iris", offline, None, ""),
+            ("qemu", "", None, ""),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let old = format!(
+                "format = 5\n[machine]\nmodel = \"octane2\"\nnodes = 1\ncpus_per_node = 1\n\
+                 memory_per_node = \"256MiB\"\n[engine]\nid = \"{engine}\"\n{more}"
+            );
+            fs::write(dir.join("machine.toml"), old).unwrap();
+            let opened = crate::read_machine(dir).unwrap().network;
+            assert_eq!(opened.subnet.as_deref(), subnet, "{engine} {more}");
+            let stores = crate::test_support::ZeroStores { fail: false };
+            let notes = upgrade(&stores, dir, &machines, None, None).unwrap();
+            let said = notes.unwrap().join("\n");
+            assert!(said.contains(note), "{said}");
+            assert_eq!(said.contains("network"), !note.is_empty(), "{said}");
+            assert_eq!(crate::read_machine(dir).unwrap().network, opened);
+        }
+    }
 
     #[test]
     fn a_large_origin_3900_keeps_what_each_brick_held() {

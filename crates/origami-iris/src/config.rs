@@ -405,6 +405,8 @@ fn iris_toml_for(
     // Without the line iris binds its default monitor port, which a second
     // machine cannot share.
     writeln!(t, "monitor_port = {}", ports.monitor)?;
+    let subnet = origami_machine::addressing::Addresses::of(file)?;
+    writeln!(t, "nat_subnet = {}", quote_str(&subnet.cidr()))?;
     let mut l1 = None;
     if let Some(path) = serial_socket {
         let channel = if model.console == Console::A {

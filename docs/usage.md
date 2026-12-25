@@ -603,6 +603,12 @@ Every network Origami gives a guest is `10.98.0.0/24`. The host and DHCP
 server are `10.98.0.2` and the guest is `10.98.0.65`. User networking adds
 a DNS server at `10.98.0.3`. A guest moved between modes keeps its address.
 
+iris without shared folders uses the same network with other addresses: its host
+is `.1`, and it offers the guest `.2`. So a machine that changes engine keeps its
+network but can get a different address. If its guest has a fixed gateway, change
+that in the guest too. A guest with `.2` as its fixed address needs another one
+under QEMU, where the host has `.2`.
+
 To use another private /24, such as when `10.98.0.0/24` clashes with a VPN,
 run `origami net set -m my-octane --mode user --subnet 10.42.0.0/24`. The
 host, DNS server, share stack and guest take `.2`, `.3`, `.4` and `.65` of

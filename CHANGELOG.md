@@ -95,6 +95,9 @@ Fixed:
   log was written for them.
 - An O2 on an external iris keeps its PROM settings, and port forwards on an
   external iris use the machine's subnet.
+- The built-in iris uses the machine's subnet too, `10.98.0.0/24` unless it names
+  another. It used `192.168.0.0/24` on a machine without shared folders. Such a
+  machine keeps that network, unless its file names one, which it now gets.
 - On an external iris, `debug mem --physical` no longer returns zeros,
   `debug regs` prints the registers and refuses a processor it cannot reach,
   and `debug raw` fails for a command iris does not know.

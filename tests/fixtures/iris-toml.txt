@@ -4,6 +4,7 @@ nvram = "/m/state/nvram.raw"
 banks = [32, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -23,6 +24,7 @@ nvram = "/m/state/nvram.raw"
 banks = [64, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -42,6 +44,7 @@ nvram = "/m/state/nvram.raw"
 banks = [128, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -61,6 +64,7 @@ nvram = "/m/state/nvram.raw"
 banks = [128, 128, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -80,6 +84,7 @@ nvram = "/m/state/nvram.raw"
 banks = [128, 0, 0, 0]
 no_audio = false
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_socket_b = "/serial"
 
 [machine]
@@ -108,6 +113,7 @@ nveeprom = "/m/state/nveeprom.raw"
 banks = [32, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -128,6 +134,7 @@ nveeprom = "/m/state/nveeprom.raw"
 banks = [64, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -148,6 +155,7 @@ nveeprom = "/m/state/nveeprom.raw"
 banks = [128, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -168,6 +176,7 @@ nveeprom = "/m/state/nveeprom.raw"
 banks = [128, 128, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1002
 serial_port_b = 1001
 
@@ -188,6 +197,7 @@ nveeprom = "/m/state/nveeprom.raw"
 banks = [128, 0, 0, 0]
 no_audio = false
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_socket_b = "/serial"
 
 [machine]
@@ -215,6 +225,7 @@ nvram = "/m/state/nvram0.raw"
 banks = [128, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1001
 serial_port_b = 1002
 
@@ -238,6 +249,7 @@ nvram = "/m/state/nvram0.raw"
 banks = [256, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1001
 serial_port_b = 1002
 
@@ -261,6 +273,7 @@ nvram = "/m/state/nvram0.raw"
 banks = [512, 0, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1001
 serial_port_b = 1002
 
@@ -284,6 +297,7 @@ nvram = "/m/state/nvram0.raw"
 banks = [512, 512, 0, 0]
 no_audio = true
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_port_a = 1001
 serial_port_b = 1002
 
@@ -307,6 +321,7 @@ nvram = "/m/state/nvram0.raw"
 banks = [256, 0, 0, 0]
 no_audio = false
 monitor_port = 0
+nat_subnet = "192.168.0.0/24"
 serial_socket_a = "/serial"
 
 [machine]
