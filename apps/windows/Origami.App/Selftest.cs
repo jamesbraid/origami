@@ -222,6 +222,12 @@ public static class Selftest
         Check("toast: a newer toast replaces the first and runs its own time", w.ToastTextForTest == "Second toast", w.ToastStateForTest);
         await Task.Delay((int)Tokens.Motion.ToastMs - 2500 + 1500);
         Check("toast: it clears once its time is up and leaves the row empty", w.ToastTextForTest == "" && !w.ToastOpenForTest, w.ToastStateForTest);
+        // A refresh that finds the time up clears the toast before the timer can, so give the timer more than one try.
+        for (var i = 0; i < 3 && w.ToastTicks == 0; i++)
+        {
+            w.SayForTest("Timed toast");
+            await Until(() => !w.ToastOpenForTest, (int)Tokens.Motion.ToastMs + 1500);
+        }
         Check("toast: the timer itself fired, not only a refresh", w.ToastTicks > 0, $"{w.ToastTicks} ticks");
         // Dark, the More menu, a row's menu, the shortcuts and the cards of states no fake engine reaches.
         var lightText = w.SecondaryTextForTest;
