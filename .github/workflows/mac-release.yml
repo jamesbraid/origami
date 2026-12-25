@@ -16,7 +16,7 @@ permissions:
 jobs:
   start:
     if: github.server_url != 'https://github.com'
-    runs-on: macos-26
+    runs-on: macos-27
     timeout-minutes: 60
     steps:
       # The release's own tests: they use the commands that release has.
