@@ -424,6 +424,8 @@ impl Session for IrisSession {
                     self.record.control_socket.as_deref(),
                     CONNECT,
                 )?;
+                // A busy host holds replies back; a console that fails here stays down.
+                client.set_reply_timeout(Duration::from_secs(30));
                 client.ping()?;
                 let (data, stream) = client.console("", false, None)?;
                 let data: origami_protocol::ConsoleData = serde_json::from_value(data)?;
@@ -673,5 +675,58 @@ mod tests {
         let error = result.err().expect("a cancelled launch fails").to_string();
         assert!(error.contains("cancelled"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    /// A runner that takes its time over the console, as on a loaded host.
+    struct SlowRunner;
+
+    impl origami_protocol::Handler for SlowRunner {
+        fn engine(&self) -> String {
+            "iris".into()
+        }
+
+        fn handle(&self, _: &origami_protocol::Conn, _: Request) -> origami_protocol::Outcome {
+            std::thread::sleep(Duration::from_secs(3));
+            let data = origami_protocol::ConsoleData {
+                start: 0,
+                live_from: 0,
+                leased: false,
+                conn: 1,
+            };
+            origami_protocol::Outcome::Raw(origami_protocol::Reply::data(data))
+        }
+    }
+
+    #[test]
+    fn a_console_opens_on_a_slow_runner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = dir.path().join("control");
+        let _server = origami_protocol::Server::bind_unix(&socket, Arc::new(SlowRunner)).unwrap();
+        let io = || Io::Null;
+        let child = ManagedChild::spawn(Command::new("true"), ChildIo::new(io(), io(), io()), true)
+            .unwrap();
+        let session = IrisSession {
+            id: MachineId(1),
+            inner: Arc::new(Inner {
+                child: Mutex::new(child),
+                exit: Mutex::new(None),
+                exited: Condvar::new(),
+            }),
+            record: Record {
+                control_socket: Some(socket),
+                ..Default::default()
+            },
+            removable: vec![],
+            display: None,
+            console_taken: AtomicBool::new(false),
+            dir: dir.path().to_path_buf(),
+            resets: AtomicU32::new(0),
+            client: Mutex::new(None),
+            polled: Arc::new(Polled::new((RunState::Running, None))),
+            attached: None,
+        };
+        session.open_console(CONSOLE).unwrap();
     }
 }

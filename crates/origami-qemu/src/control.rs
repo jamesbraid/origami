@@ -18,6 +18,8 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a liveness probe waits. UIs probe on their own thread, so a hung
 /// QEMU must not hold them for the command timeout.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a stop waits for a runner that is the only way to the machine.
+const RUNNER_REPLY: Duration = Duration::from_secs(30);
 
 /// The endpoint answers, but for another run of the machine: a stop must not
 /// wait on that run or quit it.
@@ -368,10 +370,13 @@ pub(crate) fn send_quit(qmp: &mut Qmp) -> Result<()> {
 }
 
 /// A control connection to the machine's runner, or None when the record
-/// names none or nothing answers there.
-fn runner_client(record: &Record) -> Option<origami_protocol::Client> {
+/// names none or nothing is there. An error is a runner silent for `reply`.
+fn runner_client(
+    record: &Record,
+    reply: Duration,
+) -> std::result::Result<Option<origami_protocol::Client>, origami_protocol::ClientError> {
     if record.control_port == 0 && record.control_socket.is_none() {
-        return None;
+        return Ok(None);
     }
     let connected = match &record.control_socket {
         // Stop only the runner this record names, not whatever now owns the path.
@@ -383,9 +388,32 @@ fn runner_client(record: &Record) -> Option<origami_protocol::Client> {
             PROBE_TIMEOUT,
         ),
     };
-    let mut client = connected.ok()?;
-    client.ping().ok()?;
-    Some(client)
+    let Ok(mut client) = connected else {
+        return Ok(None);
+    };
+    client.set_reply_timeout(reply);
+    match client.ping() {
+        Ok(_) => Ok(Some(client)),
+        Err(error @ origami_protocol::ClientError::Timeout) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// [`runner_client`] for a machine without QMP, saying so when the wait is long.
+fn only_runner(
+    record: &Record,
+) -> std::result::Result<Option<origami_protocol::Client>, origami_protocol::ClientError> {
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if waiting.recv_timeout(Duration::from_secs(2))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("waiting for the machine's runner to answer");
+        }
+    });
+    let client = runner_client(record, RUNNER_REPLY);
+    drop(done);
+    client
 }
 
 /// Ask the machine to quit, then wait until its runner has exited.
@@ -412,8 +440,22 @@ fn stop_within(dir: &Path, reply: Duration) -> Result<()> {
     let locked = is_locked(dir)?;
     let is_ephemeral = dir.join("ephemeral.lock").exists();
     let runner_gone = record.qemu_pid != 0 && !locked;
+    // iris has no QMP: its runner is the only one that can be asked.
+    let has_qmp = record.qmp_port != 0 || record.qmp_socket.is_some();
     if locked {
-        if let Some(mut client) = runner_client(&record) {
+        let runner = if has_qmp {
+            runner_client(&record, PROBE_TIMEOUT)
+        } else {
+            only_runner(&record)
+        };
+        if runner.is_err() && !has_qmp {
+            return Err(
+                "the machine's runner did not answer, so it was not asked to stop; \
+                        `origami stop --force` ends it at once"
+                    .into(),
+            );
+        }
+        if let Ok(Some(mut client)) = runner {
             let request = origami_protocol::Request::Stop {
                 clean: true,
                 timeout: None,
@@ -427,6 +469,10 @@ fn stop_within(dir: &Path, reply: Duration) -> Result<()> {
                 }
                 Err(error) => Err(format!("the runner did not stop the machine: {error}").into()),
             };
+        }
+        if !has_qmp {
+            eprintln!("could not reach the machine's runner; waiting for it to exit");
+            return wait_until_stopped(dir, record.pid, is_ephemeral);
         }
     }
     // QEMU may already have taken a quit and stopped answering QMP while it
@@ -1080,6 +1126,45 @@ pub(crate) mod private_qmp_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || drop(tx.send(stop_within(&machine, reply))));
         rx.recv_timeout(wait).ok()
+    }
+
+    /// An iris machine's runner, slow to answer as on a loaded host. A stop
+    /// lets go of the machine lock, as the runner's exit would.
+    struct SlowRunner(std::sync::Mutex<Option<origami_machine::control::EditLock>>);
+
+    impl origami_protocol::Handler for SlowRunner {
+        fn engine(&self) -> String {
+            std::thread::sleep(Duration::from_secs(3));
+            "iris".into()
+        }
+
+        fn handle(
+            &self,
+            _: &origami_protocol::Conn,
+            _: origami_protocol::Request,
+        ) -> origami_protocol::Outcome {
+            drop(self.0.lock().unwrap().take());
+            origami_protocol::Outcome::Reply(origami_protocol::Reply::ok())
+        }
+    }
+
+    #[test]
+    fn a_slow_runner_without_qmp_is_still_sent_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let runner = std::sync::Arc::new(SlowRunner(std::sync::Mutex::new(Some(lock))));
+        let server = origami_protocol::Server::bind("127.0.0.1:0", runner).unwrap();
+        let record = Record {
+            control_port: server.local_addr().port(),
+            ..Default::default()
+        };
+        origami_machine::control::write(dir.path(), &record).unwrap();
+        let machine = dir.path().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || drop(tx.send(stop(&machine))));
+        rx.recv_timeout(Duration::from_secs(15))
+            .expect("the stop was never sent")
+            .unwrap();
     }
 
     /// The runner's client holds the single-client QMP socket, so a second

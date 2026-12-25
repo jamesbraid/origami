@@ -28,6 +28,8 @@ Fixes:
 - `reset`, `pause`, `status`, `console` and other commands on one machine
   wait 30 seconds for a busy runner instead of 2, and no longer treat a
   slow one as absent.
+- iris: `stop` and the console no longer give up on a busy runner after 2
+  seconds.
 - Origin 300, Origin 3000 and Onyx 3000: IOC3 serial ports A and B can be
   read, bound to a socket or chosen as the console. Only the L1 line was
   offered, so anything IRIX wrote to them was lost.
