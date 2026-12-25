@@ -172,9 +172,18 @@ fn configuration(
         *max = max.as_u64().map_or(most, |max| max.min(most)).into();
     }
     let slots = graphics.get_mut("slots").and_then(Value::as_array_mut);
+    let only = match &modules[..] {
+        [only] => Some(only.at.as_str()),
+        _ => None,
+    };
     for slot in slots.into_iter().flatten() {
         let name = text(slot, "name")?;
         slot["name"] = name.trim_start_matches("m0-").into();
+        slot["at"] = only.into();
+    }
+    let mut buses = list(record, "scsi-adapters").to_vec();
+    for bus in &mut buses {
+        bus["at"] = only.into();
     }
     let image_size = &record["firmware"]["size"];
     let mut firmware = list(record, "init-inputs").to_vec();
@@ -207,7 +216,7 @@ fn configuration(
         "stores": stores,
         "firmware": firmware,
         "graphics": graphics,
-        "scsi-buses": list(record, "scsi-adapters"),
+        "scsi-buses": buses,
         "networks": list(record, "networks"),
         "serial-lines": lines,
         "properties": list(record, "settings"),

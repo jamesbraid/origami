@@ -804,17 +804,20 @@ impl Description {
     /// The machine an engine's `configuration` is.
     fn assemble(&self, configuration: serde_json::Value) -> Result<Build> {
         let mut config: Configuration = serde_json::from_value(configuration)?;
-        // An engine need not say where the parts of a one-module machine are.
+        // An engine need not say where the parts of a one-module machine are. One
+        // that says it of any leaves out those that go with no module.
         if let [only] = &config.modules[..] {
             let stores = config.stores.iter_mut().map(|store| &mut store.at);
             let lines = config.serial_lines.iter_mut().map(|line| &mut line.at);
             let slots = slots(&mut config.graphics, &mut config.board_slots);
             let buses = config.scsi_buses.iter_mut().map(|bus| &mut bus.at);
-            stores
-                .chain(lines)
-                .chain(buses)
-                .chain(slots.map(|slot| slot.at))
-                .for_each(|at| *at = Some(only.at.clone()));
+            let parts = stores.chain(lines).chain(buses);
+            let mut parts: Vec<_> = parts.chain(slots.map(|slot| slot.at)).collect();
+            if parts.iter().all(|at| at.is_none()) {
+                for at in &mut parts {
+                    **at = Some(only.at.clone());
+                }
+            }
         }
         let places = slots(&mut config.graphics, &mut config.board_slots);
         let places: Vec<_> = places.map(|s| (s.name.clone(), s.at.clone())).collect();

@@ -511,11 +511,14 @@ mod tests {
         let modules = places.iter();
         let modules = modules.map(|at| json!({"at": at, "type": "origin2000", "nodes": [2]}));
         let slot = |(index, at): (usize, &&str)| match places {
-            [_] => json!({"name": "io5"}),
+            [_] => json!({"name": "io5", "at": at}),
             _ => json!({"name": format!("m{index}-io5"), "at": at}),
         };
         // One slot is in whichever module is listed first.
         let first = json!({"name": "pci1", "at": places[0]});
+        // And one belongs to the machine, with its store.
+        let shared = json!({"name": "pci2"});
+        let store = json!({"name": "pci2-flash", "size": 16, "initial": "erased"});
         let pipe = |(index, at): (usize, &&str)| {
             let mut slot = slot((index, at));
             slot["name"] = slot["name"].as_str().unwrap().replace("io5", "io3").into();
@@ -548,7 +551,8 @@ mod tests {
                 "population": vec![2; places.len()],
                 "modules": modules.collect::<Vec<_>>(),
                 "serial-lines": places.iter().enumerate().map(line).collect::<Vec<_>>(),
-                "board-slots": places.iter().enumerate().map(slot).chain([first]).collect::<Vec<_>>(),
+                "board-slots": places.iter().enumerate().map(slot).chain([first, shared]).collect::<Vec<_>>(),
+                "stores": [store],
                 "graphics": {
                     "max-pipes": 1, "headless": true,
                     "slots": places.iter().enumerate().map(pipe).collect::<Vec<_>>(),
@@ -614,5 +618,29 @@ mod tests {
         .apply(&mut file)
         .unwrap_err();
         assert!(error.to_string().contains("in the module at 4"), "{error}");
+    }
+
+    /// Whichever module is first, and where only one is left.
+    #[test]
+    fn a_part_of_no_module_keeps_its_name_and_its_file() {
+        let mut file = MachineFile::parse(
+            "format = 6\nproduct = \"origin2000-rack\"\nprocessors = 2\n\
+             memory_per_node = \"256MiB\"\n[[board]]\nslot = \"pci2\"\nboard = \"030-1457\"\n",
+        )
+        .unwrap();
+        let moved = [("2".to_string(), "4".to_string())];
+        for (from, to) in [
+            (&["2"][..], &["2", "1"][..]),
+            (&["2", "1"], &["1"]),
+            (&["1", "2"], &["4", "1"]),
+        ] {
+            let (old, new) = (&rack(from), &rack(to));
+            let moved = &moved[..];
+            Relocated { old, new, moved }.apply(&mut file).unwrap();
+            assert_eq!(file.board[0].slot, "pci2");
+            for build in [old, new] {
+                assert_eq!(build.stores[0].listed_file(), "pci2-flash.raw");
+            }
+        }
     }
 }
