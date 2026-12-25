@@ -68,10 +68,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # The console's terminal library is built from source with Zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
+      - uses: ./.github/actions/ghostty-build
       - name: Install the cross compiler and Rust
         run: |
           apt-get update
@@ -91,3 +88,5 @@ jobs:
         run: cargo check --locked --all-targets --target x86_64-pc-windows-gnu -p origami-iris -p origami-display-producer
       - name: Check the GUI for Windows
         run: cargo check --locked -p origami-gui --target x86_64-pc-windows-gnu
+      - name: Check CI fetches the Ghostty commit the crate pins
+        run: .github/scripts/check-ghostty-pin.sh

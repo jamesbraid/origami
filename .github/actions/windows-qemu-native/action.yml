@@ -4,10 +4,7 @@ runs:
   using: composite
   steps:
     # The console's terminal library is built from source with Zig.
-    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-      with:
-        version: 0.15.2
-        use-cache: false
+    - uses: ./.github/actions/ghostty-build
     - name: Build the fallback presenter
       shell: bash
       working-directory: apps/windows/native

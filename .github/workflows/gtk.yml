@@ -41,10 +41,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # The console's terminal library is built from source with Zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
+      - uses: ./.github/actions/ghostty-build
       - name: Install Rust
         run: |
           curl --fail --show-error --silent --proto '=https' --tlsv1.2 \

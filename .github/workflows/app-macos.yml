@@ -31,16 +31,7 @@ jobs:
         if: matrix.os == 'macos-26' && github.server_url == 'https://github.com'
         run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
       # The console's terminal library is built from source with Zig.
-      - if: github.server_url == 'https://github.com'
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
-      # Our own Mac has only the newest SDK, which Homebrew's Zig is patched for.
-      - if: github.server_url != 'https://github.com'
-        run: |
-          brew install zig@0.15
-          echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/ghostty-build
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy

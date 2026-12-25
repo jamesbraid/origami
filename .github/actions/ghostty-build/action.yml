@@ -1,0 +1,19 @@
+name: Prepare to build the terminal library
+description: Install Zig and fetch the Ghostty source that libghostty-vt-sys compiles. Run it after checkout.
+runs:
+  using: composite
+  steps:
+    - if: runner.os != 'macOS' || github.server_url == 'https://github.com'
+      uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: 0.15.2
+        use-cache: false
+    # Our own Mac has only the newest SDK, which Homebrew's Zig is patched for.
+    - if: runner.os == 'macOS' && github.server_url != 'https://github.com'
+      shell: bash
+      run: |
+        brew install zig@0.15
+        echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
+    # The crate clones all of Ghostty's history and does not retry a dropped connection.
+    - shell: bash
+      run: .github/scripts/fetch-ghostty.sh "$RUNNER_TEMP/ghostty"

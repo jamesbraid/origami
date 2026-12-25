@@ -120,10 +120,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # The console's terminal library is built from source with Zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
+      - uses: ./.github/actions/ghostty-build
       - name: Packages and Rust
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -205,10 +202,7 @@ jobs:
       - name: Xcode whose SDK Zig 0.15 can link
         run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
       # The console's terminal library is built from source with Zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
+      - uses: ./.github/actions/ghostty-build
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
@@ -269,10 +263,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # The console's terminal library is built from source with Zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
+      - uses: ./.github/actions/ghostty-build
       - name: Cross compiler and Rust
         run: |
           sudo apt-get update
@@ -419,10 +410,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # The console's terminal library is built from source with Zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.15.2
-          use-cache: false
+      - uses: ./.github/actions/ghostty-build
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal

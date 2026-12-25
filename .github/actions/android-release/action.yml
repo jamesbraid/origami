@@ -31,10 +31,7 @@ runs:
         key: gradle-release-${{ hashFiles('apps/android/gradle/verification-metadata.xml', 'apps/android/app/gradle.lockfile', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/**/*.gradle.kts') }}
         restore-keys: gradle-release-
     # The console's terminal library is built from source with Zig.
-    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-      with:
-        version: 0.15.2
-        use-cache: false
+    - uses: ./.github/actions/ghostty-build
     # An exact Gradle hit holds every artifact a build of this key needs, so go offline.
     - name: Package
       shell: bash
