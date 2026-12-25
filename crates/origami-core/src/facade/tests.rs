@@ -2,7 +2,7 @@ use super::error::{plain_start, plain_upgrade};
 use super::*;
 use crate::{Change, NetworkMode};
 use origami_engine::fake::{FakeEngine, FakeSession};
-use origami_engine::StartMute;
+use origami_engine::{Engine, StartMute};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -1822,6 +1822,44 @@ fn upgrading_an_older_machine_reports_what_the_guest_sees_and_then_it_opens() {
     );
     let again = f.core.upgrade_machine("old").unwrap();
     assert!(again.lines[0].text.contains("needs no upgrade"));
+}
+
+#[test]
+fn an_upgraded_machine_starts_on_the_engine_it_was_made_on() {
+    let wait = Some(Duration::from_secs(20));
+    for has_qemu in [true, false] {
+        let f = fixture();
+        let mut engines: Vec<Arc<dyn Engine>> = vec![Arc::new(FakeEngine::new())];
+        if has_qemu {
+            engines.push(Arc::new(FakeEngine::second("qemu", |_| ())));
+        }
+        let core = Core::new(Config::new(f.root.path()), engines, None).unwrap();
+        let dir = old_machine(&f);
+        std::fs::create_dir(dir.join("state")).unwrap();
+        for name in ["nvram0", "flash0"] {
+            std::fs::write(dir.join(format!("state/{name}.raw")), [0; 16]).unwrap();
+        }
+        core.upgrade_machine("old").unwrap();
+        let machine = core.open_machine("old").unwrap();
+        let ended = machine.start().unwrap().wait(wait);
+        let engine = || origami_machine::read_machine(&dir).unwrap().engine.id;
+        assert_eq!(engine(), "qemu");
+        if has_qemu {
+            assert_eq!(ended, OperationState::Succeeded);
+            continue;
+        }
+        let OperationState::Failed(error) = ended else {
+            panic!("{ended:?}");
+        };
+        assert!(error.message.contains("does not have it"), "{error}");
+        // The self-tests of the apps have the fake engine alone, and do this.
+        let host = std::fs::read_to_string(dir.join("host.toml")).unwrap();
+        let host = host.replace("engine = \"qemu\"", "engine = \"fake\"");
+        std::fs::write(dir.join("host.toml"), host).unwrap();
+        let ended = machine.start().unwrap().wait(wait);
+        assert_eq!(ended, OperationState::Succeeded);
+        assert_eq!(engine(), "fake");
+    }
 }
 
 #[test]

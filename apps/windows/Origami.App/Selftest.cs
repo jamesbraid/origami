@@ -1566,6 +1566,11 @@ public static class Selftest
         Check("upgrade: the machine replaces the card and a toast says it was upgraded",
             await Until(() => !w.UpgradeCardForTest && core.Status(older).State == MachineState.Stopped && w.StatusForTest == "Older upgraded", 15_000),
             $"{w.PillTextForTest} | {w.UpgradeErrorForTest} | {w.StatusForTest}");
+        // It was made on QEMU, which this build may not have. No other engine takes it, so it is put on the fake one.
+        var hostFile = Path.Combine(olderDir, "host.toml");
+        var host = File.Exists(hostFile) ? File.ReadAllText(hostFile) : "";
+        Check("upgrade: the machine stays on QEMU", host.Contains("engine = \"qemu\""), host);
+        File.WriteAllText(hostFile, host.Replace("engine = \"qemu\"", "engine = \"fake\""));
         w.Invoke("machine.start");
         Check("upgrade: the upgraded machine starts", await Until(() => core.Status(older).State == MachineState.Running, 15_000), core.Status(older).Reason);
         w.Invoke("machine.stop", true);

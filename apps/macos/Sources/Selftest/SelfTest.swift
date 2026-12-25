@@ -1825,6 +1825,11 @@ func runSelfTest(library: String, out: String) {
             old.upgrade()
             check("upgrade-replaces-the-card-with-the-machine", waitFor(60) { old.state == .stopped && !old.upgrading },
                   ["state": old.state.word, "error": old.upgradeError?.message ?? "none"])
+            // It was made on QEMU, which this build may not have. No other engine takes it, so it is put on the fake one.
+            let hostFile = library + "/old/host.toml"
+            let host = (try? String(contentsOfFile: hostFile, encoding: .utf8)) ?? ""
+            check("upgraded-machine-stays-on-qemu", host.contains("engine = \"qemu\""), ["host": host])
+            try? host.replacingOccurrences(of: "engine = \"qemu\"", with: "engine = \"fake\"").write(toFile: hostFile, atomically: true, encoding: .utf8)
             old.start()
             check("upgraded-machine-starts", waitFor(60) { old.state == .running }, ["state": old.state.word, "failure": old.failure ?? "none"])
             old.stop()
