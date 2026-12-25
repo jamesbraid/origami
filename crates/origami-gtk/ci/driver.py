@@ -1341,8 +1341,8 @@ def modules():
         check("taking a brick out asks first", "001i17" in json.dumps(asked) and "001i17" in read(), asked)
         shot("modules-remove")
         a.req("activate alert.dialog 1")
-        gone = a.wait("the file", lambda: "001i17" not in read(), 60, 0.5)
-        check("and taken out", gone and row("001i14"), read())
+        gone = a.wait("the page", lambda: "001i17" not in read() and row("001i14") and not row("001i17"), 60, 0.5)
+        check("and taken out", gone, read())
     finally:
         a.stop()
 
