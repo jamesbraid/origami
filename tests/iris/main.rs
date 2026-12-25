@@ -384,7 +384,7 @@ struct DiskRig {
 
 #[cfg(unix)]
 impl DiskRig {
-    fn new(attach: &[&str]) -> Self {
+    fn new(product: &str, attach: &[&str]) -> Self {
         let rig = Self {
             root: tempfile::tempdir().unwrap(),
         };
@@ -397,8 +397,9 @@ impl DiskRig {
             .join("crates/origami-qemu/tests/fixtures/synthetic.chd");
         std::fs::copy(chd, rig.path("images/disk.chd")).unwrap();
         std::fs::write(rig.path("images/disk.raw"), vec![7u8; 1 << 20]).unwrap();
-        let machine = rig.path("indy");
-        rig.origami(&["create", machine.to_str().unwrap(), "--preset", "indy"]);
+        let machine = rig.path("machine");
+        let dir = machine.to_str().unwrap();
+        rig.origami(&["create", dir, "--product", product, "--engine", "iris"]);
         for (target, name) in [("1", "images/disk.chd"), ("2", "images/disk.raw")] {
             let image = rig.path(name);
             let mut args = vec!["drive", "attach", image.to_str().unwrap()];
@@ -446,13 +447,14 @@ impl DiskRig {
             .unwrap()
             .flatten()
             .map(|entry| entry.path())
-            .chain([self.path("indy")])
+            .chain([self.path("machine")])
             .any(|dir| origami_machine::control::read(&dir).is_ok())
     }
 
-    /// Start the machine with `options`, wait until it is up, and stop it.
-    fn run_and_stop(&self, options: &[&str]) {
-        let machine = self.path("indy");
+    /// Start the machine with `options`, wait until it is up, and stop it. Returns
+    /// the stores a disposable run had.
+    fn run_and_stop(&self, options: &[&str]) -> Vec<(PathBuf, Vec<u8>)> {
+        let machine = self.path("machine");
         let machine = machine.to_str().unwrap();
         let mut args = vec!["run", "-m", machine, "--display", "none"];
         args.extend(options);
@@ -477,6 +479,13 @@ impl DiskRig {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
+        let runs = std::fs::read_dir(self.path("ephemeral")).unwrap().flatten();
+        let states = runs.filter_map(|run| std::fs::read_dir(run.path().join("state")).ok());
+        let stores = states.flatten().flatten().map(|store| store.path());
+        let stores = stores
+            .filter(|path| path.extension().is_some_and(|e| e == "raw"))
+            .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+            .collect();
         self.origami(&["stop", "-m", machine]);
         if !started {
             let _ = run.kill();
@@ -484,6 +493,7 @@ impl DiskRig {
         let status = run.wait().unwrap();
         let said = std::fs::read_to_string(log).unwrap();
         assert!(started && status.success(), "{options:?}: {status}: {said}");
+        stores
     }
 }
 
@@ -506,7 +516,7 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 #[cfg(unix)]
 #[test]
 fn an_overlay_writes_in_the_machine_and_not_beside_the_image() {
-    let rig = DiskRig::new(&["--overlay"]);
+    let rig = DiskRig::new("indy", &["--overlay"]);
     let before = rig.images();
     rig.run_and_stop(&["-d"]);
     assert!(rig.images() == before, "a detached run wrote by the images");
@@ -515,7 +525,7 @@ fn an_overlay_writes_in_the_machine_and_not_beside_the_image() {
         rig.images() == before,
         "a foreground run wrote by the images"
     );
-    let state = files(&rig.path("indy/state"));
+    let state = files(&rig.path("machine/state"));
     for name in ["diff.chd", "disk-2.raw.overlay"] {
         assert!(
             state.iter().any(|(path, _)| path.ends_with(name)),
@@ -527,8 +537,8 @@ fn an_overlay_writes_in_the_machine_and_not_beside_the_image() {
 #[cfg(unix)]
 #[test]
 fn the_debugger_reads_a_running_machine_and_leaves_it_running() {
-    let rig = DiskRig::new(&[]);
-    let machine = rig.path("indy");
+    let rig = DiskRig::new("indy", &[]);
+    let machine = rig.path("machine");
     let machine = machine.to_str().unwrap();
     rig.origami(&["run", "-m", machine, "-d", "--display", "none"]);
     let debug = |args: &[&str]| rig.origami(&[&["debug"], args, &["-m", machine]].concat());
@@ -563,13 +573,13 @@ fn the_debugger_reads_a_running_machine_and_leaves_it_running() {
 #[cfg(unix)]
 #[test]
 fn a_disposable_run_leaves_the_images_and_the_machine_alone() {
-    let rig = DiskRig::new(&[]);
-    let (images, machine) = (rig.images(), files(&rig.path("indy")));
+    let rig = DiskRig::new("indy", &[]);
+    let (images, machine) = (rig.images(), files(&rig.path("machine")));
     for options in [&["--ephemeral", "-d"][..], &["--ephemeral"]] {
         rig.run_and_stop(options);
         assert!(rig.images() == images, "{options:?} wrote by the images");
         assert!(
-            files(&rig.path("indy")) == machine,
+            files(&rig.path("machine")) == machine,
             "{options:?} changed the machine"
         );
         assert_eq!(
@@ -577,5 +587,37 @@ fn a_disposable_run_leaves_the_images_and_the_machine_alone() {
             0,
             "{options:?} left its directory"
         );
+    }
+}
+
+/// These have a PROM and a controller that iris gives their first contents.
+#[cfg(unix)]
+#[test]
+fn a_disposable_run_fills_its_own_copies_of_blank_stores() {
+    for (product, store) in [
+        ("o2", "node0-flash.raw"),
+        ("origin200", "module0-nvram.raw"),
+    ] {
+        let rig = DiskRig::new(product, &[]);
+        if product == "origin200" {
+            // As QEMU leaves its clock, for iris to go on from.
+            let clock = rig.path("machine/state/nvram0-clock.raw");
+            std::fs::write(clock, b"M48TREF1\0\0\0\x60\0\0\0\0").unwrap();
+        }
+        let machine = files(&rig.path("machine"));
+        let blank = |bytes: &[u8]| bytes.iter().all(|&b| b == 0);
+        let of = |files: &[(PathBuf, Vec<u8>)]| {
+            let found = files.iter().find(|(path, _)| path.ends_with(store));
+            blank(&found.expect(store).1)
+        };
+        assert!(
+            of(&machine),
+            "{product} is made with a {store} that is filled"
+        );
+        assert!(!of(&rig.run_and_stop(&["--ephemeral", "-d"])), "{product}");
+        for (now, before) in files(&rig.path("machine")).iter().zip(&machine) {
+            assert!(now == before, "{product} changed {}", now.0.display());
+        }
+        assert_eq!(files(&rig.path("machine")).len(), machine.len());
     }
 }
