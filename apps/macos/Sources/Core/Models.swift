@@ -1160,6 +1160,15 @@ final class AppModel: ObservableObject {
         for i in running { i.stopInstall { left -= 1; if left == 0 { done() } } }
     }
 
+    /// Stop every copy of a machine's disks, off the main thread.
+    func stopCopying(_ done: @escaping @MainActor () -> Void) {
+        guard let core = host?.core else { done(); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            core.stopCopying()
+            DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
+        }
+    }
+
     /// Whether any assistant's media server is running, which quitting would stop.
     var installServing: Bool { installs.keys.contains { installRunning($0) } }
 
