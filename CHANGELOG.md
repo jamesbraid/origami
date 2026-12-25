@@ -28,6 +28,8 @@ New:
 Fixes:
 - `origami logs --stream serial` works on machines that run on iris. No serial
   log was written for them.
+- An O2 on an external iris keeps its PROM settings, and port forwards on an
+  external iris use the machine's subnet.
 - On an external iris, `debug mem --physical` no longer returns zeros,
   `debug regs` prints the registers and refuses a processor it cannot reach,
   and `debug raw` fails for a command iris does not know.

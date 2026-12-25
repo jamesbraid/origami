@@ -80,7 +80,7 @@ pub struct ProfileSpec {
     pub primary_line: &'static str,
     /// Origami UART name for the secondary console.
     pub secondary_line: &'static str,
-    /// Storage key Iris expects (`"nvram"`, `"nveeprom"`, or `"none"`).
+    /// Storage key Iris expects (`"nvram"`, `"nveeprom"`, `"flash"` or `"none"`).
     pub store_key: &'static str,
     /// Default graphics board when display output is enabled.
     pub board: Option<&'static str>,
@@ -264,7 +264,7 @@ pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
             console_channel: "a",
             primary_line: "ioc3_a",
             secondary_line: "ioc3_b",
-            store_key: "nvram",
+            store_key: "flash",
             board: None,
             allows_no_graphics: true,
         });
@@ -413,10 +413,12 @@ fn date_clock_record(image: &Path, before: SystemTime) -> Result<()> {
 }
 
 fn prepare_store(dir: &Path, state_dir: &Path, spec: &ProfileSpec) -> Result<PathBuf> {
-    let (target_name, candidates): (&str, &[&str]) = if spec.store_key == "nveeprom" {
-        ("nveeprom.raw", &["nveeprom.raw"])
-    } else {
-        ("nvram.raw", &["nvram0.raw", "nvram.raw"])
+    let (target_name, candidates): (&str, &[&str]) = match spec.store_key {
+        "nveeprom" => ("nveeprom.raw", &["nveeprom.raw"]),
+        // The O2 keeps its settings in the PROM's flash. iris's copy starts as
+        // QEMU's; nvram0 is only the O2's clock chip.
+        "flash" => ("iris-flash.raw", &["iris-flash.raw", "node0-flash.raw"]),
+        _ => ("nvram.raw", &["nvram0.raw", "nvram.raw"]),
     };
     let mut target = state_dir.join("state").join(target_name);
     for src_name in candidates {
@@ -634,6 +636,8 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
     writeln!(t, "banks = {filled:?}")?;
     writeln!(t, "headless = {}", !inp.display)?;
     writeln!(t, "no_audio = {}", inp.no_audio)?;
+    let subnet = origami_machine::addressing::Addresses::of(inp.file)?;
+    writeln!(t, "nat_subnet = {}", quote_str(&subnet.cidr()))?;
     // Port 0 lets Iris bind a free loopback port and print it on stdout.
     writeln!(t, "monitor_port = 0")?;
     writeln!(t, "serial_socket_a = {}", quote(inp.serial_a))?;
@@ -1440,6 +1444,7 @@ mod tests {
         let text = render(&file).unwrap();
         assert!(text.contains("banks = [128, 128, 0, 0]"), "{text}");
         assert!(text.contains("monitor_port = 0"), "{text}");
+        assert!(text.contains("nat_subnet = \"10.98.0.0/24\""), "{text}");
         assert!(text.contains("serial_socket_a = \"/s/a.sock\""), "{text}");
         assert!(text.contains("serial_socket_b = \"/s/b.sock\""), "{text}");
         assert!(text.contains("overlay = true"), "{text}");
@@ -1452,6 +1457,24 @@ mod tests {
         file.drive[0].bus = 1;
         let error = render(&file).unwrap_err().to_string();
         assert!(error.contains("disk1 is on bus 1"), "{error}");
+    }
+
+    #[test]
+    fn an_o2_starts_from_its_flash_and_keeps_what_iris_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::write(state.join("nvram0.raw"), "clock").unwrap();
+        fs::write(state.join("node0-flash.raw"), "flash").unwrap();
+        let mut o2 = origin200_with_disk("disk.raw", false);
+        o2.machine.topology = Some("o2".into());
+        let spec = resolve_profile(&o2).unwrap();
+        let store = prepare_store(dir.path(), dir.path(), &spec).unwrap();
+        assert_eq!(fs::read(&store).unwrap(), b"flash");
+        fs::write(&store, "saved").unwrap();
+        prepare_store(dir.path(), dir.path(), &spec).unwrap();
+        assert_eq!(fs::read(&store).unwrap(), b"saved");
+        assert_eq!(fs::read(state.join("node0-flash.raw")).unwrap(), b"flash");
     }
 
     #[cfg(unix)]
