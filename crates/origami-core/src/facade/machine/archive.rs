@@ -186,7 +186,9 @@ fn export_destination(source: &Path, destination: &Path) -> CoreResult<PathBuf> 
     if let Some(reason) = name_problem(name, false) {
         return Err(CoreError::new(ErrorKind::Invalid, reason));
     }
-    let parent = dunce::canonicalize(destination.parent().ok_or_else(invalid)?)?;
+    let parent = destination.parent().ok_or_else(invalid)?;
+    let parent = dunce::canonicalize(parent)
+        .map_err(|error| CoreError::from(error).with_detail(parent.display().to_string()))?;
     let metadata = fs::metadata(&parent)?;
     // SAFETY: geteuid takes no arguments.
     let owner = unsafe { libc::geteuid() };
@@ -528,6 +530,17 @@ mod tests {
         assert_eq!(budget.remaining, 1024);
         budget.reserve(512).unwrap();
         assert_eq!(budget.remaining, 512);
+    }
+
+    #[test]
+    fn an_export_names_the_folder_it_cannot_find() {
+        let (root, _core, machine) = fixture();
+        let missing = root.path().join("missing");
+        let export = machine.export_snapshot(&missing.join("Indy")).unwrap();
+        let OperationState::Failed(error) = export.wait(None) else {
+            panic!("exported to a folder that is not there");
+        };
+        assert_eq!(error.detail, Some(missing.display().to_string()));
     }
 
     #[test]
