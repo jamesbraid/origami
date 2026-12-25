@@ -274,6 +274,12 @@ fn copy_tree(
             } else {
                 *copied += 1;
             }
+            if is_state {
+                // Both engines may keep a copy of a clock's RAM, and the later one counts.
+                let time = fs::metadata(&from)?.modified()?;
+                let copy = OpenOptions::new().write(true).open(&to)?;
+                copy.set_modified(time)?;
+            }
         } else if ft.is_symlink() && !is_state {
             // A disk kept elsewhere is shared, as one named by its full path is.
             #[cfg(unix)]
@@ -612,8 +618,17 @@ mod tests {
         fs::copy(slot.join("base.json"), raw.join("base.json")).unwrap();
         fs::write(src.join("state/disks/disk-1.raw.overlay"), b"raw writes").unwrap();
 
+        // iris and QEMU take the later of their two copies of an O2's clock RAM.
+        let chip = "state/node0-flash.raw.rtc";
+        fs::write(src.join(chip), b"iris").unwrap();
+        let saved = std::time::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        let file_of = |dir: &Path| fs::File::options().write(true).open(dir.join(chip));
+        file_of(&src).unwrap().set_modified(saved).unwrap();
+
         // Clone with fresh MAC, then verify it survives removing src.
         clone_machine(&engine, &src, &dst, false).unwrap();
+        let copied = file_of(&dst).unwrap().metadata().unwrap();
+        assert_eq!(copied.modified().unwrap(), saved);
         assert_eq!(engine.rebound.lock().unwrap().len(), 1);
         let cloned_file = read_machine(&dst).unwrap();
         assert_ne!(cloned_file.identity.as_ref().unwrap().mac, old_mac);

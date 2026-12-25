@@ -376,6 +376,8 @@ fn copy_file(
             "A machine file changed while copying.",
         ));
     }
+    // Both engines may keep a copy of a clock's RAM, and the later one counts.
+    output.set_modified(before.modified()?)?;
     output.sync_all()?;
     Ok(())
 }
@@ -668,6 +670,12 @@ mod tests {
             vendor_specific: None,
         });
         origami_machine::write_machine(source, &file).unwrap();
+        // iris and QEMU take the later of their two copies of an O2's clock RAM.
+        let chip = "state/node0-flash.raw.rtc";
+        fs::write(source.join(chip), b"iris").unwrap();
+        let saved = std::time::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        let file_of = |dir: &std::path::Path| fs::File::options().write(true).open(dir.join(chip));
+        file_of(source).unwrap().set_modified(saved).unwrap();
         let exported = root.path().join("staged/Indy");
         let export = machine.export_snapshot(&exported).unwrap();
         assert_eq!(export.wait(None), OperationState::Succeeded);
@@ -688,6 +696,8 @@ mod tests {
             crate::NetworkMode::Private
         );
         let restored = std::path::Path::new(restored.key());
+        let copied = file_of(restored).unwrap().metadata().unwrap();
+        assert_eq!(copied.modified().unwrap(), saved);
         assert_eq!(
             fs::read(restored.join("drives/disk.raw")).unwrap(),
             [7; 512]
