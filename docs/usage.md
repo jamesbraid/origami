@@ -194,6 +194,10 @@ refuses to start if the image's contents have changed; if only its timestamps or
 device number have, it reads it all again to check. On Windows, `--overlay` on a CHD
 instead keeps the `.diff.chd`.
 
+A machine on iris never folds the diff back, because that recompresses the whole
+image. It keeps the guest's writes in `.diff.chd` and attaches it again at the
+next start, so copy both files together.
+
 The built-in iris engine keeps `--overlay` writes in the machine directory too,
 with the same check: for a CHD in `state/iris-overlays/`, and for a raw image in
 `state/disks/`. It also refuses to start when the writes in `state/disks/` belong
