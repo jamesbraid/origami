@@ -254,6 +254,14 @@ impl super::Machine {
         let Some(settings) = self.modules()? else {
             return Ok(None);
         };
+        if let ModuleAction::Save(entry @ ModuleEntry { from: None, .. }) = &action {
+            // The edit itself would change the one that is there.
+            let to = entry.at.trim();
+            if settings.modules.iter().any(|module| module.at == to) {
+                let error = format!("there is a module at {to} already");
+                return Ok(Some(settings.pane(vec![Problem::new("module", to, error)])));
+            }
+        }
         let edits = settings.edits(action)?;
         let change = Change::EditModules(ModuleChange {
             edits,

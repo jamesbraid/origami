@@ -853,6 +853,7 @@
 
 == origami-core/src/facade/modules.rs
 "The module needs a type, a location and its processors."
+"there is a module at {to} already"
 "{boards} node boards with {} CPUs"
 "{one} to {other}"
 "{} {one}, {other}"

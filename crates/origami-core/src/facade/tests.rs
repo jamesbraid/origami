@@ -4932,6 +4932,11 @@ fn a_change_of_modules_is_refused_on_the_row_it_is_about() {
         "{said}"
     );
     assert!(refused(&pane.modules[1]).is_none() && pane.problem.is_none());
+    let pane = save(None, "fake-node", "001c04", "2").unwrap().unwrap();
+    let said = refused(&pane.modules[0]).unwrap();
+    assert_eq!(said, "there is a module at 001c04 already");
+    let pane = machine.module_pane().unwrap().unwrap();
+    assert_eq!(pane.modules[0].processors, 1);
 
     // No row is about a place where there is no module.
     let pane = save(None, "fake-io", "001c10", "").unwrap().unwrap();
