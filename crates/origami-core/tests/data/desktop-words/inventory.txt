@@ -1448,6 +1448,7 @@
 "{} holds no writes that can be read"
 "{} holds writes to {} as it was when they were made, not to {}"
 "{} is cut short"
+"{} is in use by another iris; stop it first"
 "{} is not over a raw image"
 "{} is not over {}"
 "{} is unfinished; start and stop the machine once"

@@ -4,7 +4,7 @@
 use disk_detect::image;
 use origami_machine::dir::MachineDir;
 use origami_machine::{disk_format, Drive, Result};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -20,9 +20,30 @@ pub(crate) struct Held {
     pub drive: Drive,
     /// An overlay's folder in the machine, or a file beside the image.
     pub at: PathBuf,
+    /// Held until the machine uses the new image, so nothing is written to the old one.
+    _lock: Option<File>,
 }
 
 impl Held {
+    /// Refused while an iris that Origami did not start has the file open. iris
+    /// locks `PATH.lock`, and goes on without where the disk cannot lock.
+    pub fn take(dir: MachineDir, drive: Drive, at: PathBuf) -> Result<Self> {
+        let mut path = at.clone().into_os_string();
+        path.push(".lock");
+        let lock = File::open(path).ok();
+        if let Some(Err(TryLockError::WouldBlock)) = lock.as_ref().map(File::try_lock) {
+            return Err(
+                format!("{} is in use by another iris; stop it first", at.display()).into(),
+            );
+        }
+        Ok(Self {
+            dir,
+            drive,
+            at,
+            _lock: lock,
+        })
+    }
+
     /// The image an earlier fold wrote and the machine now uses. One the
     /// machine never got to use is removed.
     pub fn finished(&self) -> Result<bool> {
@@ -364,11 +385,16 @@ mod tests {
         let drive = serde_json::json!({
             "name": "disk", "type": "disk", "image": "drives/disk.raw", "bus": 0, "target": 1,
         });
-        let mut held = Held {
-            dir: MachineDir::new(root.path()),
-            drive: serde_json::from_value(drive).unwrap(),
-            at,
-        };
+        let drive: Drive = serde_json::from_value(drive).unwrap();
+        let theirs = File::create(drives.join("disk.raw.overlay.lock")).unwrap();
+        theirs.lock().unwrap();
+        let take = || Held::take(MachineDir::new(root.path()), drive.clone(), at.clone());
+        let error = take().err().unwrap().to_string();
+        assert!(error.contains("in use by another iris"), "{error}");
+        drop(theirs);
+        let mut held = take().unwrap();
+        // Ours is held in turn.
+        assert!(take().is_err());
         let copy = held.fold(&|_, _| Ok(())).unwrap();
         assert!(root.path().join(&copy).exists());
         assert!(!held.finished().unwrap());

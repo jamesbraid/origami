@@ -852,7 +852,7 @@ impl Staged<'_> {
             let (at, other) = (at.display(), other.display());
             return Err(format!("{at} and {other} both hold writes to {name}").into());
         }
-        let held = Held { dir, drive, at };
+        let held = Held::take(dir, drive, at)?;
         if !held.finished()? {
             let image = held.fold(&|done, size| (self.copied)(name, done, size))?;
             self.created.push(self.dir.join(&image));
