@@ -230,9 +230,10 @@ are. On Windows it still writes beside the image, in a `.diff.chd` or
 
 A separate iris program (`--iris`) records the image too, so either engine
 continues from the other's raw-image writes. CHD writes are not shared: each
-refuses a start that would leave out the other's. iris discards raw-image
-writes in its `--ci` mode, so a run that keeps or reads them goes without it,
-and has no screenshot or media change.
+refuses a start that would leave out the other's. An iris whose `--help`
+does not list `--ci-keep-overlays` discards raw-image writes in its `--ci` mode,
+so a run that keeps or reads them goes without it, and has no screenshot or media
+change.
 
 Older versions kept the `--overlay` writes of a CHD in `irix.chd.diff.chd`. A
 machine that finds that file beside the image keeps using it, and iris does the

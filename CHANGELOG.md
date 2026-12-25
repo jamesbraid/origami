@@ -113,6 +113,8 @@ Fixed:
   seconds.
 - Importing an exported machine works when a raw or qcow2 disk inside it has
   `overlay` on. It was refused, and the message blamed the disk's format.
+- Screenshots and CD changes work on an external iris whose raw `--overlay`
+  disk keeps its writes, if that iris has `--ci-keep-overlays`.
 - `guest boot --to desktop` logs in on a very busy computer. When the login
   window took over a second to show a key, it tried again until it timed out.
 - An external iris puts a drive of the second SCSI bus on that bus. It attached

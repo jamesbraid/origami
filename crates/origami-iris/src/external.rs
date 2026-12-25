@@ -229,7 +229,7 @@ fn stage_disks(inp: &TomlInputs<'_>) -> Result<MachineFile> {
 }
 
 /// Whether a run must write, or start from, a raw disk's overlay. iris `--ci`
-/// gives each start a new one in TMPDIR instead.
+/// gives each start a new one in TMPDIR instead, unless told to keep them.
 fn needs_own_overlay(
     file: &MachineFile,
     dir: &Path,
@@ -781,11 +781,12 @@ pub fn launch(
     })?;
     let config_path = state_dir.join("state/iris.toml");
     fs::write(&config_path, &toml_text)?;
-    let ci = opts.prom_only || !needs_own_overlay(file, dir, state_dir, opts.ephemeral)?;
+    let keep_overlays = !opts.prom_only && needs_own_overlay(file, dir, state_dir, opts.ephemeral)?;
+    let ci = !keep_overlays || flags.has("--ci-keep-overlays");
     if !ci {
         eprintln!(
-            "origami: iris --ci would discard --overlay writes; running without it, \
-             so this run has no screenshot or media change"
+            "origami: this iris has no --ci-keep-overlays, so its --ci would discard \
+             --overlay writes; running without it, with no screenshot or media change"
         );
     }
     let ci_socket = (ci && flags.has("--ci-socket")).then(|| sock_dir.join("ci.sock"));
@@ -819,6 +820,9 @@ pub fn launch(
     }
     if ci && flags.has("--ci") {
         push("--ci".into());
+        if keep_overlays {
+            push("--ci-keep-overlays".into());
+        }
     }
     if let (true, Some(ci)) = (flags.has("--ci-socket"), &ci_socket) {
         push("--ci-socket".into());
@@ -1460,23 +1464,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_disk_that_keeps_writes_runs_without_ci_mode() {
+    fn ci_mode_is_used_only_if_it_keeps_a_disks_writes() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("disk.raw"), [0u8; 512]).unwrap();
         let bin = dir.path().join("iris");
         let args = dir.path().join("args");
-        fs::write(
-            &bin,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '  --ci'; echo '  --ci-socket <P>'; exit; fi\necho \"$@\" > {}\nexit 1\n",
-                args.display()
-            ),
-        )
-        .unwrap();
+        let plain = format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '  --ci'; echo '  --ci-socket <P>'; exit; fi\necho \"$@\" > {}\nexit 1\n",
+            args.display()
+        );
+        fs::write(&bin, &plain).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         let options = ExternalOptions {
-            bin,
+            bin: bin.clone(),
             display: false,
             hold: false,
             no_audio: true,
@@ -1486,11 +1487,19 @@ mod tests {
             guest_stream: None,
             extra_args: vec![],
         };
-        for (overlay, ci) in [(true, false), (false, true)] {
+        const KEEP: &str = "--ci-keep-overlays";
+        for (overlay, supported, ci, keep) in [
+            (true, "", false, false),
+            (true, KEEP, true, true),
+            (false, KEEP, true, false),
+        ] {
+            let help = format!("echo '  --ci'; echo '  {supported}';");
+            fs::write(&bin, plain.replace("echo '  --ci';", &help)).unwrap();
             let file = origin200_with_disk("disk.raw", overlay);
             assert!(launch(dir.path(), dir.path(), &file, &options, Arc::new(|_| {})).is_err());
             let passed = fs::read_to_string(&args).unwrap();
-            assert_eq!(passed.contains("--ci"), ci, "{passed}");
+            assert_eq!(passed.contains("--ci-socket"), ci, "{passed}");
+            assert_eq!(passed.contains(KEEP), keep, "{passed}");
         }
     }
 
